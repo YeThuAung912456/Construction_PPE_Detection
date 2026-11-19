@@ -1,0 +1,11 @@
+logLevel: info
+rtspTransports: [tcp]
+rtmp: no
+hls: yes
+hlsVariant: mpegts
+webrtc: no
+srt: no
+paths:
+  site:
+    source: publisher
+    rtspTransport: tcp

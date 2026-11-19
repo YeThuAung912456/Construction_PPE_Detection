@@ -1,0 +1,100 @@
+name: siteguard
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: siteguard
+      POSTGRES_USER: siteguard
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "siteguard", "-d", "siteguard"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+  backend:
+    build:
+      context: ./platform
+      dockerfile: backend/Dockerfile
+    restart: unless-stopped
+    environment:
+      PGHOST: postgres
+      PGPORT: "5432"
+      PGDATABASE: siteguard
+      PGUSER: siteguard
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      PGSSLMODE: disable
+      BOOTSTRAP_CAMERA_ID: ${CAMERA_ID:-CAM-01}
+      BOOTSTRAP_MEDIA_PATH: site
+      MODEL_VERSION: ${MODEL_VERSION:-1}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - events:/events
+  mediamtx:
+    image: bluenviron/mediamtx:1.12.3
+    restart: unless-stopped
+    environment:
+      MTX_PATHS_SITE_SOURCE: ${CAMERA_SOURCE:-publisher}
+    volumes:
+      - ./platform/deploy/mediamtx.yml:/mediamtx.yml:ro
+    ports:
+      - "127.0.0.1:${RTSP_PORT:-8554}:8554"
+  worker:
+    profiles: ["inference"]
+    build:
+      context: ./platform
+      dockerfile: worker/Dockerfile
+      args:
+        ORT_ARCHIVE_URL: ${ORT_ARCHIVE_URL:-}
+    restart: unless-stopped
+    environment:
+      CAMERA_ID: ${CAMERA_ID:-CAM-01}
+      STREAM_URL: rtsp://mediamtx:8554/site
+      INGEST_ADDRESS: backend:9090
+      MODEL_PATH: /models/ppe.onnx
+      YOLOX_DECODED: ${YOLOX_DECODED:-false}
+      FRAME_INTERVAL_MS: ${FRAME_INTERVAL_MS:-500}
+      INFERENCE_PROVIDER: ${INFERENCE_PROVIDER:-CPU}
+      OPENVINO_DEVICE: ${OPENVINO_DEVICE:-CPU}
+    volumes:
+      - ./models:/models:ro
+    depends_on:
+      - backend
+      - mediamtx
+  frontend:
+    build:
+      context: .
+      dockerfile: platform/deploy/Frontend.Dockerfile
+    restart: unless-stopped
+    depends_on:
+      - backend
+      - mediamtx
+    ports:
+      - "127.0.0.1:${DASHBOARD_PORT:-8080}:8080"
+  prometheus:
+    image: prom/prometheus:v3.3.1
+    restart: unless-stopped
+    volumes:
+      - ./platform/deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./platform/deploy/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus:/prometheus
+    ports:
+      - "127.0.0.1:${PROMETHEUS_PORT:-9091}:9090"
+  alertmanager:
+    image: prom/alertmanager:v0.28.1
+    restart: unless-stopped
+    volumes:
+      - ./platform/deploy/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - alertmanager:/alertmanager
+    ports:
+      - "127.0.0.1:${ALERTMANAGER_PORT:-9093}:9093"
+
+volumes:
+  postgres:
+  events:
+  prometheus:
+  alertmanager:

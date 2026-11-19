@@ -1,7 +1,7 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "SiteGuard frontend integration contract",
+    "title": "SiteGuard Go platform API",
     "version": "1.0.0"
   },
   "servers": [
@@ -197,6 +197,33 @@
           }
         }
       }
+    },
+    "/incidents/{id}/image": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Incident snapshot",
+            "content": {
+              "image/jpeg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -279,6 +306,9 @@
           "occurredAt": {
             "type": "string",
             "format": "date-time"
+          },
+          "imageUrl": {
+            "type": "string"
           }
         },
         "required": [
@@ -316,7 +346,10 @@
             }
           },
           "precision": {
-            "type": "number"
+            "type": [
+              "number",
+              "null"
+            ]
           }
         },
         "required": [
@@ -336,7 +369,10 @@
             "format": "date"
           },
           "compliance": {
-            "type": "number"
+            "type": [
+              "number",
+              "null"
+            ]
           },
           "violations": {
             "type": "number"

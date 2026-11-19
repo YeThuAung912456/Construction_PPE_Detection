@@ -1,0 +1,3 @@
+#!/bin/sh
+SITEGUARD_RESOLVER=$(awk '$1 == "nameserver" { print $2; exit }' /etc/resolv.conf)
+export SITEGUARD_RESOLVER

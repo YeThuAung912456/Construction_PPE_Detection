@@ -36,6 +36,7 @@ function App() {
   const [attempt, retry] = useState(0);
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
+  const dataRevision = useRef(0);
   const heading = useRef<HTMLHeadingElement>(null);
   const menuToggle = useRef<HTMLButtonElement>(null);
   const menuClose = useRef<HTMLButtonElement>(null);
@@ -68,12 +69,26 @@ function App() {
   useEffect(() => {
     const request = new AbortController();
     setLoadError('');
-    siteApi.load(request.signal).then(site => {
-      if (!request.signal.aborted) setData(site);
-    }).catch((error: Error) => {
-      if (!request.signal.aborted) setLoadError(error.message);
-    });
-    return () => request.abort();
+    let timer: ReturnType<typeof setTimeout>;
+    async function refresh() {
+      const revision = dataRevision.current;
+      try {
+        if (pending.current) return;
+        const site = await siteApi.load(request.signal);
+        if (!request.signal.aborted && !pending.current && revision === dataRevision.current) {
+          setData(site);
+          setLoadError('');
+        }
+      } catch (error) {
+        if (!request.signal.aborted && revision === dataRevision.current) {
+          setLoadError(error instanceof Error ? error.message : 'Could not load site data.');
+        }
+      } finally {
+        if (!siteApi.isDemo && !request.signal.aborted) timer = setTimeout(refresh, 5000);
+      }
+    }
+    void refresh();
+    return () => { request.abort(); clearTimeout(timer); };
   }, [attempt]);
 
   useEffect(() => {
@@ -88,6 +103,7 @@ function App() {
   async function mutate<T>(operation: () => Promise<T>, apply: (site: SiteData, value: T) => SiteData, message: string) {
     if (pending.current) return false;
     pending.current = true;
+    dataRevision.current++;
     setBusy(true);
     setNotice(undefined);
     try {

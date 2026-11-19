@@ -1,0 +1,13 @@
+groups:
+  - name: siteguard
+    rules:
+      - alert: SiteGuardBackendUnavailable
+        expr: up{job="siteguard"} == 0 or siteguard_database_up == 0
+        for: 1m
+        annotations:
+          summary: SiteGuard API or PostgreSQL is unavailable
+      - alert: SiteGuardNoCameraObservations
+        expr: siteguard_cameras_online == 0
+        for: 2m
+        annotations:
+          summary: No camera worker has reported a frame recently

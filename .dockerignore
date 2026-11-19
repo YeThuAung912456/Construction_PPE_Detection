@@ -1,0 +1,10 @@
+.git
+**/node_modules
+**/.npm-cache
+**/dist
+**/.env*
+**/*_Zone.Identifier
+**/__pycache__
+*.db
+data
+models

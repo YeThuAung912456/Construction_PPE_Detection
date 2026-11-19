@@ -135,7 +135,7 @@ export function IncidentsPage({ data, update, busy }: { data: SiteData; update: 
 export function ReportsPage({ data, period, setPeriod }: { data: SiteData; period: Period; setPeriod: (period: Period) => void }) {
   const rows = data.history.slice(-period);
   function download() {
-    const csv = ['Date,PPE compliance (%),Violations,Workers', ...rows.map(row => [row.date, row.compliance, row.violations, row.workers].join(','))].join('\r\n');
+    const csv = ['Date,PPE compliance (%),Violations,Worker observations', ...rows.map(row => [row.date, row.compliance, row.violations, row.workers].join(','))].join('\r\n');
     const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
     const link = document.createElement('a');
     link.href = url; link.download = 'ppe-safety-report-' + period + '-days.csv'; link.click();
@@ -144,8 +144,8 @@ export function ReportsPage({ data, period, setPeriod }: { data: SiteData; perio
   return <><ComplianceChart history={data.history} period={period} onChange={setPeriod} />
     <section className="panel"><div className="panel-head"><div><h2>Daily safety report</h2><p>{rows.length} reporting days</p></div><button className="button primary" onClick={download} disabled={!rows.length}><Download size={17} /> Export CSV</button></div>
       <div className="table-scroll" tabIndex={0} role="region" aria-label="Daily safety report"><table>
-        <thead><tr>{['Date', 'PPE compliance', 'Violations', 'Workers detected'].map(label => <th scope="col" key={label}>{label}</th>)}</tr></thead>
-        <tbody>{[...rows].reverse().map(row => <tr key={row.date}><td>{dateLabel(row.date)}</td><td>{row.compliance}%</td><td>{row.violations}</td><td>{row.workers}</td></tr>)}</tbody>
+        <thead><tr>{['Date', 'PPE compliance', 'Violations', 'Worker observations'].map(label => <th scope="col" key={label}>{label}</th>)}</tr></thead>
+        <tbody>{[...rows].reverse().map(row => <tr key={row.date}><td>{dateLabel(row.date)}</td><td>{row.compliance == null ? '—' : row.compliance + '%'}</td><td>{row.violations}</td><td>{row.workers}</td></tr>)}</tbody>
       </table>{!rows.length && <p className="empty">No reports for this period.</p>}</div>
     </section></>;
 }
@@ -154,7 +154,7 @@ export function ModelsPage({ data }: { data: SiteData }) {
   return <div className="model-grid">{data.models.map(model => <article className="panel model" key={model.id}>
     <div className="model-head"><span className="metric-icon purple"><Layers3 size={21} /></span><Badge value={model.status} /></div>
     <h2>{model.name}</h2><p>Version {model.version}</p>
-    <div className="model-stats"><div><strong>{model.precision}%</strong><small>Validation precision</small></div><div><strong>{data.cameras.filter(camera => camera.modelId === model.id).length}</strong><small>Assigned cameras</small></div></div>
+    <div className="model-stats"><div><strong>{model.precision == null ? '—' : model.precision + '%'}</strong><small>Validation precision</small></div><div><strong>{data.cameras.filter(camera => camera.modelId === model.id).length}</strong><small>Assigned cameras</small></div></div>
     <div className="tags">{model.classes.map(label => <span key={label}>{label}</span>)}</div>
   </article>)}{!data.models.length && <p className="empty">No detection models available.</p>}</div>;
 }

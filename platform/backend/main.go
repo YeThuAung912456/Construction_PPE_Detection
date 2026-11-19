@@ -1,0 +1,384 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	_ "embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"image/jpeg"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"siteguard/internal/events"
+)
+
+//go:embed schema.sql
+var schema string
+
+const maxJPEG = 2 << 20
+const cameraJSON = `jsonb_build_object('id', id, 'name', name, 'zone', zone, 'modelId', model_id,
+ 'posterUrl', NULL, 'streamUrl', CASE WHEN media_path IS NOT NULL THEN '/live/' || media_path || '/index.m3u8' END,
+ 'status', CASE WHEN status = 'Online' AND (last_seen IS NULL OR last_seen < now() - interval '20 seconds') THEN 'Offline' ELSE status END)`
+const incidentJSON = `jsonb_build_object('id', id, 'cameraId', camera_id, 'violation', violation, 'severity', severity,
+ 'occurredAt', occurred_at, 'status', status, 'imageUrl', '/api/v1/incidents/' || id || '/image')`
+const settingsJSON = `jsonb_build_object('siteName', site_name, 'timezone', timezone,
+ 'emailAlerts', email_alerts, 'offlineAlerts', offline_alerts)`
+
+var identifier = regexp.MustCompile(`^[A-Za-z0-9_-]{1,100}$`)
+var mediaPath = regexp.MustCompile(`^[A-Za-z0-9_-]{1,80}$`)
+
+type app struct {
+	events.UnimplementedEventIngestServer
+	db       *pgxpool.Pool
+	imageDir string
+}
+
+func env(key, fallback string) string {
+	if value := os.Getenv(key); value != "" {
+		return value
+	}
+	return fallback
+}
+
+func main() {
+	if err := run(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run() error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	db, err := pgxpool.New(ctx, os.Getenv("DATABASE_URL"))
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	startup, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if _, err := db.Exec(startup, schema); err != nil {
+		return fmt.Errorf("initialize schema: %w", err)
+	}
+
+	cameraID, path := env("BOOTSTRAP_CAMERA_ID", "CAM-01"), env("BOOTSTRAP_MEDIA_PATH", "site")
+	if !identifier.MatchString(cameraID) || !mediaPath.MatchString(path) {
+		return errors.New("invalid bootstrap camera configuration")
+	}
+	if _, err := db.Exec(startup, `INSERT INTO models VALUES
+   ('ppe-yolox', 'YOLOX PPE', $1, 'Production', ARRAY['Person','Hard hat','Safety vest'], NULL)
+   ON CONFLICT (id) DO NOTHING`, env("MODEL_VERSION", "1")); err != nil {
+		return err
+	}
+	if _, err := db.Exec(startup, `INSERT INTO cameras (id,name,zone,model_id,media_path)
+  VALUES ($1,'Primary site camera','Construction zone','ppe-yolox',$2)
+  ON CONFLICT (id) DO NOTHING`, cameraID, path); err != nil {
+		return err
+	}
+	imageDir := env("EVENT_IMAGE_DIR", "/events")
+	if err := os.MkdirAll(imageDir, 0750); err != nil {
+		return err
+	}
+
+	platform := &app{db: db, imageDir: imageDir}
+	listener, err := net.Listen("tcp", ":9090")
+	if err != nil {
+		return err
+	}
+	grpcServer := grpc.NewServer(grpc.MaxRecvMsgSize(maxJPEG + 65536))
+	defer grpcServer.Stop()
+	events.RegisterEventIngestServer(grpcServer, platform)
+	httpServer := &http.Server{Addr: ":8080", Handler: platform.routes(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second, MaxHeaderBytes: 32 << 10}
+	defer httpServer.Close()
+	failures := make(chan error, 2)
+	go func() { failures <- grpcServer.Serve(listener) }()
+	go func() { failures <- httpServer.ListenAndServe() }()
+	select {
+	case err := <-failures:
+		return err
+	case <-ctx.Done():
+		shutdown, finish := context.WithTimeout(context.Background(), 5*time.Second)
+		defer finish()
+		return httpServer.Shutdown(shutdown)
+	}
+}
+
+func (a *app) routes() http.Handler {
+	r := http.NewServeMux()
+	r.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		if err := a.db.Ping(r.Context()); err != nil {
+			http.Error(w, "database unavailable", 503)
+			return
+		}
+		w.WriteHeader(204)
+	})
+	r.HandleFunc("GET /metrics", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+		fmt.Fprintln(w, "# TYPE siteguard_database_up gauge")
+		if err := a.db.Ping(r.Context()); err != nil {
+			fmt.Fprintln(w, "siteguard_database_up 0")
+			return
+		}
+		fmt.Fprintln(w, "siteguard_database_up 1")
+		var online int
+		if err := a.db.QueryRow(r.Context(), `SELECT count(*) FROM cameras WHERE status='Online' AND last_seen >= now() - interval '20 seconds'`).Scan(&online); err == nil {
+			fmt.Fprintf(w, "# TYPE siteguard_cameras_online gauge\nsiteguard_cameras_online %d\n", online)
+		}
+	})
+	r.HandleFunc("GET /api/v1/dashboard", a.dashboard)
+	r.HandleFunc("POST /api/v1/cameras", a.createCamera)
+	r.HandleFunc("PATCH /api/v1/cameras/{id}", a.patchCamera)
+	r.HandleFunc("PATCH /api/v1/incidents/{id}", a.patchIncident)
+	r.HandleFunc("GET /api/v1/incidents/{id}/image", a.image)
+	r.HandleFunc("PUT /api/v1/settings", a.updateSettings)
+	return r
+}
+
+func queryJSON(w http.ResponseWriter, row pgx.Row) {
+	var body []byte
+	err := row.Scan(&body)
+	if errors.Is(err, pgx.ErrNoRows) {
+		http.Error(w, "record not found", 404)
+		return
+	}
+	if err != nil {
+		var pgError *pgconn.PgError
+		if errors.As(err, &pgError) && pgError.Code == "23503" {
+			http.Error(w, "referenced record does not exist", 400)
+			return
+		}
+		log.Printf("database request failed: %v", err)
+		http.Error(w, "database request failed", 500)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Write(body)
+}
+
+func (a *app) dashboard(w http.ResponseWriter, r *http.Request) {
+	queryJSON(w, a.db.QueryRow(r.Context(), `
+ WITH prefs AS (SELECT * FROM settings),
+ samples AS (
+  SELECT (observed_at AT TIME ZONE timezone)::date AS day, sum(workers) AS workers, sum(compliant) AS compliant
+  FROM frame_samples CROSS JOIN prefs WHERE observed_at >= now() - interval '31 days' GROUP BY day
+ ), totals AS (
+  SELECT (occurred_at AT TIME ZONE timezone)::date AS day, count(*) AS violations
+  FROM incidents CROSS JOIN prefs WHERE occurred_at >= now() - interval '31 days' GROUP BY day
+ ), daily AS (
+  SELECT calendar.day, jsonb_build_object('date',calendar.day,'workers',COALESCE(workers,0),'violations',COALESCE(violations,0),
+   'compliance',round(100.0 * compliant / nullif(workers,0),1)) AS value
+  FROM prefs CROSS JOIN LATERAL (
+   SELECT (now() AT TIME ZONE timezone)::date - n AS day FROM generate_series(0,29) AS days(n)
+  ) calendar LEFT JOIN samples ON samples.day=calendar.day LEFT JOIN totals ON totals.day=calendar.day
+ )
+ SELECT jsonb_build_object(
+  'observedAt', now(), 'settings', (SELECT `+settingsJSON+` FROM prefs),
+  'cameras', (SELECT COALESCE(jsonb_agg(`+cameraJSON+` ORDER BY id),'[]') FROM cameras),
+  'incidents', (SELECT COALESCE(jsonb_agg(`+incidentJSON+` ORDER BY occurred_at DESC),'[]')
+    FROM (SELECT * FROM incidents ORDER BY occurred_at DESC LIMIT 500) i),
+  'models', (SELECT COALESCE(jsonb_agg(jsonb_build_object('id',id,'name',name,'version',version,'status',status,
+   'classes',classes,'precision',precision) ORDER BY id),'[]') FROM models),
+  'history', (SELECT COALESCE(jsonb_agg(value ORDER BY day),'[]') FROM daily))`))
+}
+
+func decode(w http.ResponseWriter, r *http.Request, target any) bool {
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(target); err != nil || decoder.Decode(new(any)) != io.EOF {
+		http.Error(w, "invalid JSON body", 400)
+		return false
+	}
+	return true
+}
+
+func valid(value string, max int) bool {
+	return value != "" && len(value) <= max && !strings.ContainsRune(value, 0)
+}
+
+func (a *app) createCamera(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Name, Zone string
+		ModelID    *string
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	name, zone := strings.TrimSpace(body.Name), strings.TrimSpace(body.Zone)
+	if !valid(name, 320) || !valid(zone, 320) {
+		http.Error(w, "name and zone are required", 400)
+		return
+	}
+	queryJSON(w, a.db.QueryRow(r.Context(), `INSERT INTO cameras (id,name,zone,model_id)
+  VALUES (gen_random_uuid()::text,$1,$2,$3) RETURNING `+cameraJSON, name, zone, body.ModelID))
+}
+
+func (a *app) patchCamera(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Status  *string
+		ModelID json.RawMessage
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	if body.Status != nil && *body.Status != "Online" && *body.Status != "Offline" && *body.Status != "Maintenance" {
+		http.Error(w, "invalid camera status", 400)
+		return
+	}
+	var model *string
+	if body.ModelID != nil && json.Unmarshal(body.ModelID, &model) != nil {
+		http.Error(w, "invalid model ID", 400)
+		return
+	}
+	queryJSON(w, a.db.QueryRow(r.Context(), `UPDATE cameras SET status=COALESCE($2,status),
+  model_id=CASE WHEN $3 THEN $4 ELSE model_id END WHERE id=$1 RETURNING `+cameraJSON,
+		r.PathValue("id"), body.Status, body.ModelID != nil, model))
+}
+
+func (a *app) patchIncident(w http.ResponseWriter, r *http.Request) {
+	var body struct{ Status string }
+	if !decode(w, r, &body) {
+		return
+	}
+	if body.Status != "Open" && body.Status != "Resolved" {
+		http.Error(w, "invalid incident status", 400)
+		return
+	}
+	queryJSON(w, a.db.QueryRow(r.Context(), `UPDATE incidents SET status=$2 WHERE id=$1 RETURNING `+incidentJSON, r.PathValue("id"), body.Status))
+}
+
+func (a *app) updateSettings(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		SiteName, Timezone         string
+		EmailAlerts, OfflineAlerts *bool
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	body.SiteName = strings.TrimSpace(body.SiteName)
+	if !valid(body.SiteName, 320) || !valid(body.Timezone, 100) || body.EmailAlerts == nil || body.OfflineAlerts == nil {
+		http.Error(w, "settings fields are required", 400)
+		return
+	}
+	if _, err := time.LoadLocation(body.Timezone); err != nil || body.Timezone == "Local" {
+		http.Error(w, "invalid time zone", 400)
+		return
+	}
+	queryJSON(w, a.db.QueryRow(r.Context(), `UPDATE settings SET site_name=$1,timezone=$2,email_alerts=$3,offline_alerts=$4
+  WHERE singleton RETURNING `+settingsJSON, body.SiteName, body.Timezone, body.EmailAlerts, body.OfflineAlerts))
+}
+
+func (a *app) image(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !identifier.MatchString(id) {
+		http.NotFound(w, r)
+		return
+	}
+	var exists bool
+	if err := a.db.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM incidents WHERE id=$1)`, id).Scan(&exists); err != nil {
+		http.Error(w, "database unavailable", 503)
+		return
+	}
+	if !exists {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "private, no-store")
+	http.ServeFile(w, r, filepath.Join(a.imageDir, id+".jpg"))
+}
+
+func validateEvent(id, camera string, timestamp int64) error {
+	if !identifier.MatchString(id) || !identifier.MatchString(camera) || timestamp < 1 || time.UnixMilli(timestamp).After(time.Now().Add(time.Minute)) {
+		return status.Error(codes.InvalidArgument, "invalid event identity or time")
+	}
+	return nil
+}
+
+func ingestError(err error) error {
+	var dbError *pgconn.PgError
+	if errors.As(err, &dbError) && dbError.Code == "23503" {
+		return status.Error(codes.NotFound, "camera does not exist")
+	}
+	log.Printf("ingestion failed: %v", err)
+	return status.Error(codes.Unavailable, "event could not be stored")
+}
+
+func (a *app) ReportIncident(ctx context.Context, e *events.IncidentEvent) (*events.Receipt, error) {
+	if err := validateEvent(e.Id, e.CameraId, e.TimestampMs); err != nil {
+		return nil, err
+	}
+	if !valid(e.Violation, 120) || (e.Severity != "High" && e.Severity != "Medium" && e.Severity != "Low") ||
+		len(e.Jpeg) == 0 || len(e.Jpeg) > maxJPEG {
+		return nil, status.Error(codes.InvalidArgument, "invalid incident")
+	}
+	config, err := jpeg.DecodeConfig(bytes.NewReader(e.Jpeg))
+	if err != nil || config.Width > 4096 || config.Height > 4096 {
+		return nil, status.Error(codes.InvalidArgument, "invalid JPEG")
+	}
+	tx, err := a.db.Begin(ctx)
+	if err != nil {
+		return nil, ingestError(err)
+	}
+	defer tx.Rollback(context.Background())
+	inserted, err := tx.Exec(ctx, `INSERT INTO incidents (id,camera_id,violation,severity,occurred_at)
+  VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`, e.Id, e.CameraId, e.Violation, e.Severity, time.UnixMilli(e.TimestampMs))
+	if err != nil {
+		return nil, ingestError(err)
+	}
+	if inserted.RowsAffected() != 0 {
+		tmp, err := os.CreateTemp(a.imageDir, ".event-*")
+		if err != nil {
+			return nil, ingestError(err)
+		}
+		defer os.Remove(tmp.Name())
+		_, err = tmp.Write(e.Jpeg)
+		closeErr := tmp.Close()
+		if err != nil {
+			return nil, ingestError(err)
+		}
+		if closeErr != nil {
+			return nil, ingestError(closeErr)
+		}
+		if err := os.Rename(tmp.Name(), filepath.Join(a.imageDir, e.Id+".jpg")); err != nil {
+			return nil, ingestError(err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, ingestError(err)
+	}
+	return &events.Receipt{}, nil
+}
+
+func (a *app) ObserveFrame(ctx context.Context, e *events.FrameObservation) (*events.Receipt, error) {
+	if err := validateEvent(e.Id, e.CameraId, e.TimestampMs); err != nil {
+		return nil, err
+	}
+	if e.Compliant > e.Workers || e.Workers > 10000 {
+		return nil, status.Error(codes.InvalidArgument, "invalid worker counts")
+	}
+	_, err := a.db.Exec(ctx, `WITH saved AS (
+  INSERT INTO frame_samples (id,camera_id,observed_at,workers,compliant) VALUES ($1,$2,$3,$4,$5)
+  ON CONFLICT DO NOTHING RETURNING camera_id, observed_at)
+  UPDATE cameras SET last_seen=greatest(last_seen,saved.observed_at) FROM saved WHERE cameras.id=saved.camera_id`,
+		e.Id, e.CameraId, time.UnixMilli(e.TimestampMs), int(e.Workers), int(e.Compliant))
+	if err != nil {
+		return nil, ingestError(err)
+	}
+	return &events.Receipt{}, nil
+}

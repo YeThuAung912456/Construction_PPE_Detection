@@ -1,0 +1,27 @@
+syntax = "proto3";
+package siteguard.v1;
+option go_package = "siteguard/internal/events;events";
+
+service EventIngest {
+  rpc ReportIncident(IncidentEvent) returns (Receipt);
+  rpc ObserveFrame(FrameObservation) returns (Receipt);
+}
+
+message IncidentEvent {
+  string id = 1;
+  string camera_id = 2;
+  string violation = 3;
+  string severity = 4;
+  int64 timestamp_ms = 5;
+  bytes jpeg = 6;
+}
+
+message FrameObservation {
+  string id = 1;
+  string camera_id = 2;
+  int64 timestamp_ms = 3;
+  uint32 workers = 4;
+  uint32 compliant = 5;
+}
+
+message Receipt {}

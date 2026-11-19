@@ -12,20 +12,51 @@ export function Badge({ value }: { value: string }) {
 }
 
 export function CameraFeed({ camera, onOpen }: { camera: Camera; onOpen?: () => void }) {
-  const stream = camera.status === 'Online' ? camera.streamUrl : null;
+  const stream = camera.status === 'Maintenance' ? null : camera.streamUrl;
   const [failedPoster, setFailedPoster] = useState<string>();
   const poster = camera.status === 'Online' && camera.posterUrl !== failedPoster ? camera.posterUrl : null;
   return <article className="feed">
     <div className="feed-image">
       {poster && !stream && <img src={poster} onError={() => setFailedPoster(poster)} alt={camera.name + ' construction site preview'} />}
-      {stream && <video src={stream} poster={camera.posterUrl || undefined} controls muted playsInline />}
-      {camera.status !== 'Online' || (!poster && !stream) ? <div className="feed-placeholder"><VideoOff size={23} />{camera.status === 'Online' ? 'Feed unavailable' : camera.status}</div> : null}
-      <span className={'live-pill ' + (camera.status === 'Online' ? '' : 'inactive')}><i />{stream ? 'LIVE' : poster ? 'SNAPSHOT' : camera.status === 'Online' ? 'UNAVAILABLE' : camera.status.toUpperCase()}</span>
+      {stream && <StreamVideo key={stream} url={stream} poster={camera.posterUrl} name={camera.name} />}
+      {!poster && !stream && <div className="feed-placeholder"><VideoOff size={23} />{camera.status === 'Online' ? 'Feed unavailable' : camera.status}</div>}
+      <span className={'live-pill ' + (stream || poster ? '' : 'inactive')}><i />{stream ? 'STREAM' : poster ? 'SNAPSHOT' : camera.status === 'Online' ? 'UNAVAILABLE' : camera.status.toUpperCase()}</span>
       {onOpen && <button className="feed-button" aria-label={'Expand ' + camera.name} onClick={onOpen}><Maximize size={15} /></button>}
       <span className="feed-id">{camera.id}</span>
     </div>
     <div className="feed-caption"><CameraIcon size={16} /><span><strong>{camera.name}</strong><small>{camera.zone}</small></span></div>
   </article>;
+}
+
+function StreamVideo({ url, poster, name }: { url: string; poster: Camera['posterUrl']; name: string }) {
+  const video = useRef<HTMLVideoElement>(null);
+  const [failed, setFailed] = useState(false);
+  const [attempt, retry] = useState(0);
+  useEffect(() => {
+    const element = video.current;
+    if (!element) return;
+    if (!url.split('?')[0].endsWith('.m3u8') || element.canPlayType('application/vnd.apple.mpegurl')) {
+      element.src = url;
+      return () => { element.removeAttribute('src'); element.load(); };
+    }
+    let disposed = false;
+    let dispose: (() => void) | undefined;
+    void import('hls.js/light').then(({ default: Hls }) => {
+      if (disposed) return;
+      if (!Hls.isSupported()) { setFailed(true); return; }
+      const hls = new Hls();
+      dispose = () => hls.destroy();
+      hls.on(Hls.Events.ERROR, (_event, error) => { if (error.fatal) setFailed(true); });
+      hls.loadSource(url);
+      hls.attachMedia(element);
+    }).catch(() => { if (!disposed) setFailed(true); });
+    return () => { disposed = true; dispose?.(); };
+  }, [url, attempt, failed]);
+
+  if (failed) return <div className="feed-placeholder"><VideoOff size={22} />Stream unavailable
+    <button className="button small" onClick={() => { setFailed(false); retry(value => value + 1); }}>Retry stream</button>
+  </div>;
+  return <video ref={video} poster={poster || undefined} aria-label={name + ' live stream'} onError={() => setFailed(true)} controls muted playsInline />;
 }
 
 export function PeriodSelect({ period, onChange }: { period: Period; onChange: (period: Period) => void }) {
@@ -45,10 +76,10 @@ export function MetricCards({ data }: { data: SiteData }) {
     return <><b className={delta >= 0 ? 'trend-up' : 'trend-down'}><Icon size={14} />{delta > 0 ? '+' : ''}{delta}{suffix}</b> vs. previous day</>;
   };
   const metrics = [
-    { label: 'PPE compliance', value: current ? current.compliance + '%' : '—', icon: ShieldCheck, color: 'green', note: difference(current?.compliance, previous?.compliance, ' pp') },
+    { label: 'PPE compliance', value: current?.compliance == null ? '—' : current.compliance + '%', icon: ShieldCheck, color: 'green', note: difference(current?.compliance ?? undefined, previous?.compliance ?? undefined, ' pp') },
     { label: 'Violations today', value: current?.violations ?? '—', icon: CircleAlert, color: 'orange', note: <><b className="trend-down">{data.incidents.filter(row => row.status === 'Open').length} open</b> incidents in queue</> },
     { label: 'Active cameras', value: online, total: '/ ' + data.cameras.length, icon: CameraIcon, color: 'blue', note: <><i className="dot" />{data.cameras.length - online} unavailable</> },
-    { label: 'Workers detected', value: current?.workers ?? '—', icon: HardHat, color: 'purple', note: difference(current?.workers, previous?.workers) },
+    { label: 'Worker observations', value: current?.workers ?? '—', icon: HardHat, color: 'purple', note: difference(current?.workers, previous?.workers) },
   ];
   return <div className="metrics">{metrics.map(({ label, value, total, icon: Icon, color, note }) =>
     <article className="metric" key={label}><span className={'metric-icon ' + color}><Icon size={20} /></span><div className="metric-label">{label}</div>
@@ -57,7 +88,7 @@ export function MetricCards({ data }: { data: SiteData }) {
 
 export function ComplianceChart({ history, period, onChange }: { history: SiteData['history']; period: Period; onChange: (value: Period) => void }) {
   const canvas = useRef<HTMLCanvasElement>(null);
-  const days = useMemo(() => history.slice(-period), [history, period]);
+  const days = useMemo(() => history.slice(-period).flatMap(day => day.compliance == null ? [] : [{ ...day, compliance: day.compliance }]), [history, period]);
   const values = useMemo(() => days.map(day => day.compliance), [days]);
   useEffect(() => {
     const element = canvas.current;
@@ -114,7 +145,7 @@ export function ComplianceChart({ history, period, onChange }: { history: SiteDa
   }, [days, values, period]);
 
   return <section className="panel chart">
-    <div className="panel-head"><div><h2>PPE compliance trend</h2><p>Percentage of workers with required PPE</p></div><PeriodSelect period={period} onChange={onChange} /></div>
+    <div className="panel-head"><div><h2>PPE compliance trend</h2><p>Share of worker observations with required PPE</p></div><PeriodSelect period={period} onChange={onChange} /></div>
     {days.length ? <canvas ref={canvas} role="img" aria-label={'Daily PPE compliance. ' + days.map(day => dateLabel(day.date) + ' ' + day.compliance + '%').join(', ')} /> :
       <div className="empty">No compliance data for this period.</div>}
     <div className="chart-legend"><Activity size={15} /> PPE compliance</div>
@@ -125,7 +156,7 @@ export function IncidentTable({ rows, data, onAction, busy }: { rows: Incident[]
   return <div className="table-scroll" tabIndex={0} role="region" aria-label="PPE incident records"><table>
     <thead><tr><th scope="col">Incident</th><th scope="col">Camera</th><th scope="col">Detected</th><th scope="col">Severity</th><th scope="col">Status</th>{onAction && <th scope="col">Action</th>}</tr></thead>
     <tbody>{rows.map(row => <tr key={row.id}>
-      <td><strong>{row.violation}</strong><small>{row.id}</small></td>
+      <td><strong>{row.violation}</strong><small>{row.imageUrl ? <a className="evidence-link" href={row.imageUrl} target="_blank" rel="noreferrer">View snapshot<span className="sr-only">{' for incident ' + row.id}</span></a> : row.id}</small></td>
       <td>{data.cameras.find(camera => camera.id === row.cameraId)?.name ?? row.cameraId}</td>
       <td>{dateLabel(row.occurredAt, data.settings.timezone)} · {timeLabel(row.occurredAt, data.settings.timezone)}</td>
       <td><Badge value={row.severity} /></td><td><Badge value={row.status} /></td>
