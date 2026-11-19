@@ -1,0 +1,25 @@
+{
+  "name": "ppe-safety-dashboard",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "generate:api": "openapi-typescript"
+  },
+  "dependencies": {
+    "lucide-react": "^0.468.0",
+    "openapi-fetch": "^0.14.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "openapi-typescript": "^7.6.1",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.0"
+  }
+}

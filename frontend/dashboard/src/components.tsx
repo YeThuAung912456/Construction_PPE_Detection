@@ -1,0 +1,135 @@
+import { Activity, ArrowDownRight, ArrowUpRight, Camera as CameraIcon, CircleAlert, HardHat, Maximize, ShieldCheck, VideoOff } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { Camera, Incident, Period, SiteData } from './types';
+
+export const dateLabel = (value: string, timezone = 'UTC') =>
+  new Intl.DateTimeFormat('en-GB', { month: 'short', day: 'numeric', timeZone: timezone }).format(new Date(value));
+export const timeLabel = (value: string, timezone: string) =>
+  new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: timezone }).format(new Date(value));
+
+export function Badge({ value }: { value: string }) {
+  return <span className={'badge badge-' + value.toLowerCase()}><i />{value}</span>;
+}
+
+export function CameraFeed({ camera, onOpen }: { camera: Camera; onOpen?: () => void }) {
+  const stream = camera.status === 'Online' ? camera.streamUrl : null;
+  const [failedPoster, setFailedPoster] = useState<string>();
+  const poster = camera.status === 'Online' && camera.posterUrl !== failedPoster ? camera.posterUrl : null;
+  return <article className="feed">
+    <div className="feed-image">
+      {poster && !stream && <img src={poster} onError={() => setFailedPoster(poster)} alt={camera.name + ' construction site preview'} />}
+      {stream && <video src={stream} poster={camera.posterUrl || undefined} controls muted playsInline />}
+      {camera.status !== 'Online' || (!poster && !stream) ? <div className="feed-placeholder"><VideoOff size={23} />{camera.status === 'Online' ? 'Feed unavailable' : camera.status}</div> : null}
+      <span className={'live-pill ' + (camera.status === 'Online' ? '' : 'inactive')}><i />{stream ? 'LIVE' : poster ? 'SNAPSHOT' : camera.status === 'Online' ? 'UNAVAILABLE' : camera.status.toUpperCase()}</span>
+      {onOpen && <button className="feed-button" aria-label={'Expand ' + camera.name} onClick={onOpen}><Maximize size={15} /></button>}
+      <span className="feed-id">{camera.id}</span>
+    </div>
+    <div className="feed-caption"><CameraIcon size={16} /><span><strong>{camera.name}</strong><small>{camera.zone}</small></span></div>
+  </article>;
+}
+
+export function PeriodSelect({ period, onChange }: { period: Period; onChange: (period: Period) => void }) {
+  return <select aria-label="Reporting period" value={period} onChange={event => onChange(Number(event.target.value) as Period)}>
+    <option value={7}>Last 7 days</option><option value={14}>Last 14 days</option><option value={30}>Last 30 days</option>
+  </select>;
+}
+
+export function MetricCards({ data }: { data: SiteData }) {
+  const current = data.history.at(-1);
+  const previous = data.history.at(-2);
+  const online = data.cameras.filter(camera => camera.status === 'Online').length;
+  const difference = (value?: number, prior?: number, suffix = '') => {
+    if (value === undefined || prior === undefined) return null;
+    const delta = Number((value - prior).toFixed(1));
+    const Icon = delta >= 0 ? ArrowUpRight : ArrowDownRight;
+    return <><b className={delta >= 0 ? 'trend-up' : 'trend-down'}><Icon size={14} />{delta > 0 ? '+' : ''}{delta}{suffix}</b> vs. previous day</>;
+  };
+  const metrics = [
+    { label: 'PPE compliance', value: current ? current.compliance + '%' : '—', icon: ShieldCheck, color: 'green', note: difference(current?.compliance, previous?.compliance, ' pp') },
+    { label: 'Violations today', value: current?.violations ?? '—', icon: CircleAlert, color: 'orange', note: <><b className="trend-down">{data.incidents.filter(row => row.status === 'Open').length} open</b> incidents in queue</> },
+    { label: 'Active cameras', value: online, total: '/ ' + data.cameras.length, icon: CameraIcon, color: 'blue', note: <><i className="dot" />{data.cameras.length - online} unavailable</> },
+    { label: 'Workers detected', value: current?.workers ?? '—', icon: HardHat, color: 'purple', note: difference(current?.workers, previous?.workers) },
+  ];
+  return <div className="metrics">{metrics.map(({ label, value, total, icon: Icon, color, note }) =>
+    <article className="metric" key={label}><span className={'metric-icon ' + color}><Icon size={20} /></span><div className="metric-label">{label}</div>
+      <div className="metric-value">{value} <span>{total}</span></div><div className="metric-note">{note}</div></article>)}</div>;
+}
+
+export function ComplianceChart({ history, period, onChange }: { history: SiteData['history']; period: Period; onChange: (value: Period) => void }) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const days = useMemo(() => history.slice(-period), [history, period]);
+  const values = useMemo(() => days.map(day => day.compliance), [days]);
+  useEffect(() => {
+    const element = canvas.current;
+    const context = element?.getContext('2d');
+    if (!element || !context) return;
+    function draw() {
+      if (!element || !context) return;
+      const width = element.clientWidth;
+      const height = element.clientHeight;
+      if (!width || !height) return;
+      const ratio = window.devicePixelRatio || 1;
+      element.width = width * ratio;
+      element.height = height * ratio;
+      context.scale(ratio, ratio);
+      const chart = { left: 42, right: width - 16, top: 13, bottom: height - 28 };
+      const minimum = Math.min(80, Math.floor(Math.min(...values) / 5) * 5);
+      const y = (value: number) => chart.bottom - (value - minimum) / (100 - minimum) * (chart.bottom - chart.top);
+      const x = (index: number) => chart.left + ((chart.right - chart.left) * index / Math.max(1, days.length - 1));
+      context.font = '12px system-ui';
+      context.fillStyle = '#627188';
+      context.textBaseline = 'middle';
+      for (let index = 0; index <= 4; index++) {
+        const tick = 100 - (100 - minimum) * index / 4;
+        const position = y(tick);
+        context.fillText(Math.round(tick) + '%', 0, position);
+        context.strokeStyle = '#e5ebf2';
+        context.beginPath(); context.moveTo(chart.left, position); context.lineTo(chart.right, position); context.stroke();
+      }
+      if (!days.length) return;
+      const ticks = Math.min(width < 430 ? 4 : 7, days.length);
+      context.textAlign = 'center';
+      for (let index = 0; index < ticks; index++) {
+        const day = Math.round(index * (days.length - 1) / Math.max(1, ticks - 1));
+        context.fillText(dateLabel(days[day].date), Math.min(width - 22, x(day)), height - 8);
+      }
+      const gradient = context.createLinearGradient(0, chart.top, 0, chart.bottom);
+      gradient.addColorStop(0, '#ffe3ca'); gradient.addColorStop(1, '#fff9f3');
+      context.beginPath();
+      values.forEach((value, index) => index ? context.lineTo(x(index), y(value)) : context.moveTo(x(index), y(value)));
+      context.lineTo(x(days.length - 1), chart.bottom); context.lineTo(x(0), chart.bottom); context.closePath();
+      context.fillStyle = gradient; context.fill();
+      context.beginPath();
+      values.forEach((value, index) => index ? context.lineTo(x(index), y(value)) : context.moveTo(x(index), y(value)));
+      context.strokeStyle = '#e76a22'; context.lineWidth = 2.5; context.lineJoin = 'round'; context.stroke();
+      if (period === 7 || values.length === 1) values.forEach((value, index) => {
+        context.beginPath(); context.arc(x(index), y(value), 3.5, 0, Math.PI * 2);
+        context.fillStyle = '#fff'; context.fill(); context.stroke();
+      });
+    }
+    const observer = new ResizeObserver(draw);
+    observer.observe(element);
+    draw();
+    return () => observer.disconnect();
+  }, [days, values, period]);
+
+  return <section className="panel chart">
+    <div className="panel-head"><div><h2>PPE compliance trend</h2><p>Percentage of workers with required PPE</p></div><PeriodSelect period={period} onChange={onChange} /></div>
+    {days.length ? <canvas ref={canvas} role="img" aria-label={'Daily PPE compliance. ' + days.map(day => dateLabel(day.date) + ' ' + day.compliance + '%').join(', ')} /> :
+      <div className="empty">No compliance data for this period.</div>}
+    <div className="chart-legend"><Activity size={15} /> PPE compliance</div>
+  </section>;
+}
+
+export function IncidentTable({ rows, data, onAction, busy }: { rows: Incident[]; data: SiteData; onAction?: (incident: Incident) => void; busy?: boolean }) {
+  return <div className="table-scroll" tabIndex={0} role="region" aria-label="PPE incident records"><table>
+    <thead><tr><th scope="col">Incident</th><th scope="col">Camera</th><th scope="col">Detected</th><th scope="col">Severity</th><th scope="col">Status</th>{onAction && <th scope="col">Action</th>}</tr></thead>
+    <tbody>{rows.map(row => <tr key={row.id}>
+      <td><strong>{row.violation}</strong><small>{row.id}</small></td>
+      <td>{data.cameras.find(camera => camera.id === row.cameraId)?.name ?? row.cameraId}</td>
+      <td>{dateLabel(row.occurredAt, data.settings.timezone)} · {timeLabel(row.occurredAt, data.settings.timezone)}</td>
+      <td><Badge value={row.severity} /></td><td><Badge value={row.status} /></td>
+      {onAction && <td><button className="button small" disabled={busy} onClick={() => onAction(row)}>{row.status === 'Open' ? 'Resolve' : 'Reopen'}<span className="sr-only">{' ' + row.id}</span></button></td>}
+    </tr>)}</tbody>
+  </table>{!rows.length && <p className="empty">No matching incidents.</p>}</div>;
+}
