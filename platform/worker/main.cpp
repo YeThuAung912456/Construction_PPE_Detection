@@ -45,7 +45,7 @@ struct Detection {
 class Detector {
     Ort::Env env_{ORT_LOGGING_LEVEL_WARNING, "siteguard"};
     Ort::Session session_{nullptr};
-    Ort::AllocatedStringPtr input_, output_;
+    std::string input_, output_;
     Ort::MemoryInfo memory_ = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
     bool decoded_;
     int height_{640}, width_{640};
@@ -68,8 +68,8 @@ public:
         if (session_.GetInputCount() != 1 || session_.GetOutputCount() != 1)
             throw std::runtime_error("expected one YOLOX input and one output");
         Ort::AllocatorWithDefaultOptions allocator;
-        input_ = session_.GetInputNameAllocated(0, allocator);
-        output_ = session_.GetOutputNameAllocated(0, allocator);
+        input_ = session_.GetInputNameAllocated(0, allocator).get();
+        output_ = session_.GetOutputNameAllocated(0, allocator).get();
         auto type = session_.GetInputTypeInfo(0);
         const auto input = type.GetTensorTypeAndShapeInfo().GetShape();
         if (input.size() != 4 || (input[1] != -1 && input[1] != 3) || input[0] > 1 ||
@@ -92,7 +92,7 @@ public:
         auto blob = cv::dnn::blobFromImage(padded);
         const std::array<int64_t, 4> shape{1, 3, height_, width_};
         auto tensor = Ort::Value::CreateTensor<float>(memory_, blob.ptr<float>(), blob.total(), shape.data(), shape.size());
-        std::array<const char*, 1> inputs{input_.get()}, outputs{output_.get()};
+        std::array<const char*, 1> inputs{input_.c_str()}, outputs{output_.c_str()};
         auto predictions = session_.Run(Ort::RunOptions{nullptr}, inputs.data(), &tensor, 1, outputs.data(), 1);
         const auto info = predictions.front().GetTensorTypeAndShapeInfo();
         const auto dimensions = info.GetShape();

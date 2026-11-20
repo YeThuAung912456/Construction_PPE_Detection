@@ -1,5 +1,7 @@
 # SiteGuard platform
 
+See the [file-by-file code notes](../docs/code-notes/README.md) for the responsibilities and dependencies of each source and configuration file.
+
 MediaMTX relays the camera to the React dashboard over HLS and to the C++20 worker over RTSP. The worker uses GStreamer for decoding, OpenCV for image preparation and PPE association, and ONNX Runtime for YOLOX inference. Go receives incident JPEGs and frame observations over gRPC. It stores incident metadata in PostgreSQL and JPEGs under `/events`. React reads `/api/v1` through the generated TypeScript client.
 
 ## Run on Ubuntu

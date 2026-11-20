@@ -1,5 +1,7 @@
 # SiteGuard safety dashboard
 
+See the [React dashboard code notes](../../docs/code-notes/README.md#react-dashboard) for file descriptions and verification steps.
+
 Run these commands from `frontend/dashboard`.
 
 ```sh

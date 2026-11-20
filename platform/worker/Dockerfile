@@ -19,6 +19,7 @@ RUN mkdir -p /opt/ort/include /opt/ort/lib \
       && ln -s libonnxruntime.so /opt/ort/lib/libonnxruntime.so.1 && rm /tmp/ort.nupkg; \
     fi
 ENV ORT_ROOT=/opt/ort
+RUN apt-get update && apt-get install -y --no-install-recommends make && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY proto/ ./proto/
 COPY worker/ ./worker/
