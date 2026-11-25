@@ -4,7 +4,7 @@
 
 ## တာဝန်
 
-RTSP frame ယူ၊ YOLOX output decode လုပ်၊ PPE rules သုံးပြီး gRPC event နဲ့ observation ပို့တယ်။
+RTSP frame ယူ၊ ရွေးထားတဲ့ YOLOX သို့မဟုတ် finalboss YOLO11 model အတွက် input နဲ့ output ကို ပြင်ဆင်၊ PPE rules သုံးပြီး gRPC event နဲ့ observation ပို့တယ်။
 
 ## ချိတ်ဆက်ထားတဲ့ဖိုင်များ
 
@@ -14,4 +14,4 @@ RTSP frame ယူ၊ YOLOX output decode လုပ်၊ PPE rules သုံး�
 
 ## ပြင်ပြီး စစ်ဆေးရန်
 
-Model class order၊ raw/decoded setting၊ RTSP reconnect နဲ့ JPEG upload ကို စစ်ပါ။
+Model class order၊ YOLOX raw/decoded setting၊ RTSP reconnect နဲ့ JPEG upload ကို စစ်ပါ။ Stream မချိတ်ခင် `--check-model` နဲ့ selected ONNX model ကို inference စမ်းနိုင်ပါတယ်။

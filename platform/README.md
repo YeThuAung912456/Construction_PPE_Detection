@@ -2,6 +2,8 @@
 
 See the [file-by-file code notes](../docs/code-notes/README.md) for the responsibilities and dependencies of each source and configuration file.
 
+See the [CCTV Unit ID proof of concept](streaming/README.md) for offline H.264 metadata validation and the remaining live-ingress checks.
+
 MediaMTX relays the camera to the React dashboard over HLS and to the C++20 worker over RTSP. The worker uses GStreamer for decoding, OpenCV for image preparation and PPE association, and ONNX Runtime for YOLOX inference. Go receives incident JPEGs and frame observations over gRPC. It stores incident metadata in PostgreSQL and JPEGs under `/events`. React reads `/api/v1` through the generated TypeScript client.
 
 ## Run on Ubuntu
@@ -13,6 +15,17 @@ Use Docker Engine with the Compose plugin, or replace `docker compose` with `pod
 3. Open `http://127.0.0.1:8080`. The MediaMTX stream is available under Live Monitoring once an HLS-compatible source connects.
 4. Place a compatible trained artifact at `models/ppe.onnx` and start inference with `docker compose --profile inference up --build -d`.
 5. Review `docker compose logs -f worker backend mediamtx` and open **PPE Incidents** to inspect event snapshots.
+
+To run the exported `models/finalboss.onnx` checkpoint instead, set the following in the root `.env` before starting the inference profile.
+
+```dotenv
+MODEL_FORMAT=yolo11
+MODEL_PATH=/models/finalboss.onnx
+```
+
+This format uses the eight-class YOLO11 detection export of the original checkpoint. The worker maps the six helmet colors to hard hat and uses the existing person and vest rules. To verify a selected model without connecting to a stream or writing incidents, run `docker compose --profile inference run --rm --no-deps worker --check-model`. Build the worker image first with `docker compose --profile inference build worker`.
+
+The Docker worker loaded and ran both `finalboss.onnx` and a decoded YOLOX fixture. A separate Compose test published a blank RTSP stream, verified the HLS playlist, and observed the worker mark the camera online through Go and PostgreSQL. Detection accuracy still needs validation with footage from the target camera.
 
 For a test clip, publish H.264 from the Ubuntu host. This command loops the input.
 

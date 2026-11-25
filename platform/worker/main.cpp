@@ -47,12 +47,14 @@ class Detector {
     Ort::Session session_{nullptr};
     std::string input_, output_;
     Ort::MemoryInfo memory_ = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
-    bool decoded_;
+    bool yolo11_, decoded_;
     int height_{640}, width_{640};
     std::vector<std::array<int, 3>> grid_;
 
 public:
-    Detector(const std::string& filename, bool decoded) : decoded_(decoded) {
+    Detector(const std::string& filename, const std::string& format, bool decoded)
+        : yolo11_(format == "yolo11"), decoded_(decoded) {
+        if (!yolo11_ && format != "yolox") throw std::runtime_error("MODEL_FORMAT must be yolo11 or yolox");
         Ort::SessionOptions options;
         options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
         const auto provider = setting("INFERENCE_PROVIDER", "CPU");
@@ -66,18 +68,20 @@ public:
         }
         session_ = Ort::Session(env_, filename.c_str(), options);
         if (session_.GetInputCount() != 1 || session_.GetOutputCount() != 1)
-            throw std::runtime_error("expected one YOLOX input and one output");
+            throw std::runtime_error("expected one model input and one output");
         Ort::AllocatorWithDefaultOptions allocator;
         input_ = session_.GetInputNameAllocated(0, allocator).get();
         output_ = session_.GetOutputNameAllocated(0, allocator).get();
         auto type = session_.GetInputTypeInfo(0);
         const auto input = type.GetTensorTypeAndShapeInfo().GetShape();
-        if (input.size() != 4 || (input[1] != -1 && input[1] != 3) || input[0] > 1 ||
+        if (type.GetTensorTypeAndShapeInfo().GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT ||
+            input.size() != 4 || (input[1] != -1 && input[1] != 3) || input[0] > 1 ||
             input[2] > 2048 || input[3] > 2048)
-            throw std::runtime_error("expected YOLOX NCHW image input");
+            throw std::runtime_error("expected float32 NCHW image input");
         if (input[2] > 0) height_ = static_cast<int>(input[2]);
         if (input[3] > 0) width_ = static_cast<int>(input[3]);
-        if (height_ % 32 || width_ % 32) throw std::runtime_error("YOLOX dimensions must be multiples of 32");
+        if (height_ % 32 || width_ % 32) throw std::runtime_error("model dimensions must be multiples of 32");
+        if (yolo11_ || decoded_) return;
         for (int stride : {8, 16, 32})
             for (int y = 0; y < height_ / stride; ++y)
                 for (int x = 0; x < width_ / stride; ++x) grid_.push_back({x, y, stride});
@@ -86,40 +90,58 @@ public:
     std::vector<Detection> detect(const cv::Mat& frame) {
         const float scale = std::min(static_cast<float>(width_) / frame.cols, static_cast<float>(height_) / frame.rows);
         cv::Mat padded(height_, width_, CV_8UC3, cv::Scalar(114, 114, 114));
-        const cv::Rect area(0, 0, std::max(1, static_cast<int>(frame.cols * scale)),
-                            std::max(1, static_cast<int>(frame.rows * scale)));
+        const auto resizeLength = [this, scale](int length) {
+            return std::max(1, yolo11_ ? static_cast<int>(std::lround(length * scale))
+                                       : static_cast<int>(length * scale));
+        };
+        const int resizedWidth = std::min(width_, resizeLength(frame.cols));
+        const int resizedHeight = std::min(height_, resizeLength(frame.rows));
+        const cv::Rect area(yolo11_ ? (width_ - resizedWidth) / 2 : 0,
+                            yolo11_ ? (height_ - resizedHeight) / 2 : 0, resizedWidth, resizedHeight);
         cv::resize(frame, padded(area), area.size(), 0, 0, cv::INTER_LINEAR);
-        auto blob = cv::dnn::blobFromImage(padded);
+        auto blob = cv::dnn::blobFromImage(padded, yolo11_ ? 1.0 / 255 : 1.0, {}, {}, yolo11_);
         const std::array<int64_t, 4> shape{1, 3, height_, width_};
         auto tensor = Ort::Value::CreateTensor<float>(memory_, blob.ptr<float>(), blob.total(), shape.data(), shape.size());
         std::array<const char*, 1> inputs{input_.c_str()}, outputs{output_.c_str()};
         auto predictions = session_.Run(Ort::RunOptions{nullptr}, inputs.data(), &tensor, 1, outputs.data(), 1);
         const auto info = predictions.front().GetTensorTypeAndShapeInfo();
         const auto dimensions = info.GetShape();
-        if (dimensions.size() != 3 || dimensions[0] != 1 || dimensions[1] <= 0 || dimensions[2] != 8 ||
-            info.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT ||
-            (!decoded_ && dimensions[1] != static_cast<int64_t>(grid_.size())))
-            throw std::runtime_error("expected YOLOX [1, anchors, 8] output for person, hard hat, safety vest");
+        if (dimensions.size() != 3 || dimensions[0] != 1 ||
+            info.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT)
+            throw std::runtime_error("expected a float32 detection tensor");
+        if (yolo11_ && (dimensions[1] != 12 || dimensions[2] <= 0))
+            throw std::runtime_error("expected finalboss YOLO11 output [1, 12, anchors]");
+        if (!yolo11_ && (dimensions[1] <= 0 || dimensions[2] != 8 ||
+            (!decoded_ && dimensions[1] != static_cast<int64_t>(grid_.size()))))
+            throw std::runtime_error("expected YOLOX output [1, anchors, 8]");
+        const auto anchors = yolo11_ ? dimensions[2] : dimensions[1];
         const auto* values = predictions.front().GetTensorData<float>();
         std::array<std::vector<cv::Rect>, 3> boxes;
         std::array<std::vector<float>, 3> scores;
-        for (int64_t i = 0; i < dimensions[1]; ++i) {
-            const auto* p = values + i * 8;
-            const int category = static_cast<int>(std::max_element(p + 5, p + 8) - (p + 5));
-            const float confidence = p[4] * p[5 + category];
+        // finalboss class order follows the original checkpoint metadata.
+        constexpr std::array<int, 8> finalbossCategories{1, 1, 1, 0, 1, 2, 1, 1};
+        for (int64_t i = 0; i < anchors; ++i) {
+            const auto at = [&](int channel) { return values[yolo11_ ? channel * anchors + i : i * 8 + channel]; };
+            const int classes = yolo11_ ? 8 : 3;
+            const int firstClass = yolo11_ ? 4 : 5;
+            int best = 0;
+            for (int j = 1; j < classes; ++j)
+                if (at(firstClass + j) > at(firstClass + best)) best = j;
+            const int category = yolo11_ ? finalbossCategories[best] : best;
+            const float confidence = (yolo11_ ? 1.0f : at(4)) * at(firstClass + best);
             if (!std::isfinite(confidence) || confidence < 0.35f) continue;
-            float x = p[0], y = p[1], w = p[2], h = p[3];
-            if (!decoded_) {
+            float x = at(0), y = at(1), w = at(2), h = at(3);
+            if (!yolo11_ && !decoded_) {
                 auto [gx, gy, stride] = grid_[i];
                 x = (x + gx) * stride; y = (y + gy) * stride;
                 w = std::exp(w) * stride; h = std::exp(h) * stride;
             }
             if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(w) || !std::isfinite(h) || w <= 0 || h <= 0) continue;
-            const auto bound = [scale](float value, int limit) {
-                return static_cast<int>(std::clamp(value / scale, 0.0f, static_cast<float>(limit)));
+            const auto bound = [scale](float value, int offset, int limit) {
+                return static_cast<int>(std::clamp((value - offset) / scale, 0.0f, static_cast<float>(limit)));
             };
-            const cv::Point top(bound(x - w / 2, frame.cols), bound(y - h / 2, frame.rows));
-            const cv::Point bottom(bound(x + w / 2, frame.cols), bound(y + h / 2, frame.rows));
+            const cv::Point top(bound(x - w / 2, area.x, frame.cols), bound(y - h / 2, area.y, frame.rows));
+            const cv::Point bottom(bound(x + w / 2, area.x, frame.cols), bound(y + h / 2, area.y, frame.rows));
             if (bottom.x <= top.x || bottom.y <= top.y) continue;
             boxes[category].emplace_back(top, bottom);
             scores[category].push_back(confidence);
@@ -330,7 +352,7 @@ void process(Detector& detector, Reporter& reporter, const std::string& stream, 
     }
 }
 
-int main() {
+int main(int argc, char** argv) {
     std::signal(SIGINT, [](int) { stopping = 1; });
     std::signal(SIGTERM, [](int) { stopping = 1; });
     gst_init(nullptr, nullptr);
@@ -338,7 +360,14 @@ int main() {
         const auto stream = setting("STREAM_URL", "rtsp://mediamtx:8554/site");
         const auto interval = std::chrono::milliseconds(std::stoi(setting("FRAME_INTERVAL_MS", "500")));
         if (interval < 100ms || interval > 5s) throw std::runtime_error("FRAME_INTERVAL_MS must be 100–5000");
-        Detector detector(setting("MODEL_PATH", "/models/ppe.onnx"), setting("YOLOX_DECODED", "false") == "true");
+        Detector detector(setting("MODEL_PATH", "/models/ppe.onnx"), setting("MODEL_FORMAT", "yolox"),
+                          setting("YOLOX_DECODED", "false") == "true");
+        if (argc == 2 && std::string(argv[1]) == "--check-model") {
+            const cv::Mat sample(540, 960, CV_8UC3, cv::Scalar(114, 114, 114));
+            const auto detections = detector.detect(sample);
+            std::cout << "Model inference passed (" << detections.size() << " detections on a blank frame)\n";
+            return EXIT_SUCCESS;
+        }
         Reporter reporter(setting("INGEST_ADDRESS", "backend:9090"), setting("CAMERA_ID", "CAM-01"));
         while (!stopping) {
             try { process(detector, reporter, stream, interval); }
