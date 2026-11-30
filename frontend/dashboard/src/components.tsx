@@ -1,11 +1,21 @@
-import { Activity, ArrowDownRight, ArrowUpRight, Camera as CameraIcon, CircleAlert, HardHat, Maximize, ShieldCheck, VideoOff } from 'lucide-react';
+import { Activity, ArrowDownRight, ArrowUpRight, Camera as CameraIcon, CircleAlert, HardHat, Maximize, ShieldCheck, VideoOff, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import type { Camera, Incident, Period, SiteData } from './types';
 
 export const dateLabel = (value: string, timezone = 'UTC') =>
   new Intl.DateTimeFormat('en-GB', { month: 'short', day: 'numeric', timeZone: timezone }).format(new Date(value));
 export const timeLabel = (value: string, timezone: string) =>
   new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: timezone }).format(new Date(value));
+
+export function Dialog({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => { ref.current?.showModal(); }, []);
+  return <dialog ref={ref} onCancel={event => { event.preventDefault(); close(); }} aria-label={title}>
+    <div className="dialog-head"><h2>{title}</h2><button className="icon-button" aria-label="Close dialog" onClick={close}><X size={21} /></button></div>
+    {children}
+  </dialog>;
+}
 
 export function Badge({ value }: { value: string }) {
   return <span className={'badge badge-' + value.toLowerCase()}><i />{value}</span>;
@@ -153,14 +163,28 @@ export function ComplianceChart({ history, period, onChange }: { history: SiteDa
 }
 
 export function IncidentTable({ rows, data, onAction, busy }: { rows: Incident[]; data: SiteData; onAction?: (incident: Incident) => void; busy?: boolean }) {
-  return <div className="table-scroll" tabIndex={0} role="region" aria-label="PPE incident records"><table>
+  const [selected, setSelected] = useState<Incident>();
+  const [failed, setFailed] = useState(false);
+  return <><div className="table-scroll" tabIndex={0} role="region" aria-label="PPE incident records"><table>
     <thead><tr><th scope="col">Incident</th><th scope="col">Camera</th><th scope="col">Detected</th><th scope="col">Severity</th><th scope="col">Status</th>{onAction && <th scope="col">Action</th>}</tr></thead>
     <tbody>{rows.map(row => <tr key={row.id}>
-      <td><strong>{row.violation}</strong><small>{row.imageUrl ? <a className="evidence-link" href={row.imageUrl} target="_blank" rel="noreferrer">View snapshot<span className="sr-only">{' for incident ' + row.id}</span></a> : row.id}</small></td>
+      <td><strong>{row.violation}</strong><small>{row.imageUrl ? <button type="button" className="evidence-link" onClick={() => { setFailed(false); setSelected(row); }}>View snapshot<span className="sr-only">{' for incident ' + row.id}</span></button> : row.id}</small></td>
       <td>{data.cameras.find(camera => camera.id === row.cameraId)?.name ?? row.cameraId}</td>
       <td>{dateLabel(row.occurredAt, data.settings.timezone)} · {timeLabel(row.occurredAt, data.settings.timezone)}</td>
       <td><Badge value={row.severity} /></td><td><Badge value={row.status} /></td>
       {onAction && <td><button className="button small" disabled={busy} onClick={() => onAction(row)}>{row.status === 'Open' ? 'Resolve' : 'Reopen'}<span className="sr-only">{' ' + row.id}</span></button></td>}
     </tr>)}</tbody>
-  </table>{!rows.length && <p className="empty">No matching incidents.</p>}</div>;
+  </table>{!rows.length && <p className="empty">No matching incidents.</p>}</div>
+    {selected?.imageUrl && <Dialog title={selected.violation} close={() => setSelected(undefined)}>
+      <div className="evidence-preview">
+        {failed ? <p className="empty" role="status">Snapshot unavailable.</p> :
+          <img src={selected.imageUrl} alt={selected.violation + ' incident snapshot'} onError={() => setFailed(true)} />}
+        <div className="evidence-meta">
+          <span>{data.cameras.find(camera => camera.id === selected.cameraId)?.name ?? selected.cameraId}</span>
+          <time dateTime={selected.occurredAt}>{dateLabel(selected.occurredAt, data.settings.timezone)} · {timeLabel(selected.occurredAt, data.settings.timezone)}</time>
+          <Badge value={selected.severity} />
+        </div>
+      </div>
+    </Dialog>}
+  </>;
 }

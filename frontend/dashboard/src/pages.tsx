@@ -1,17 +1,8 @@
-import { Camera as CameraIcon, CircleAlert, Download, Layers3, Plus, Search, Video, X } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
-import type { FormEvent, ReactNode } from 'react';
-import { Badge, CameraFeed, ComplianceChart, dateLabel, IncidentTable, MetricCards } from './components';
+import { Camera as CameraIcon, CircleAlert, Download, Layers3, Plus, Search, Video } from 'lucide-react';
+import { useState } from 'react';
+import type { FormEvent } from 'react';
+import { Badge, CameraFeed, ComplianceChart, dateLabel, Dialog, IncidentTable, MetricCards } from './components';
 import type { Camera, Incident, Period, Settings, SiteData } from './types';
-
-export function Dialog({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
-  const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => { ref.current?.showModal(); }, []);
-  return <dialog ref={ref} onCancel={event => { event.preventDefault(); close(); }} aria-label={title}>
-    <div className="dialog-head"><h2>{title}</h2><button className="icon-button" aria-label="Close dialog" onClick={close}><X size={21} /></button></div>
-    {children}
-  </dialog>;
-}
 
 export function Overview({ data, navigate, onOpen, period, setPeriod }: {
   data: SiteData; navigate: (page: 'live' | 'incidents') => void; onOpen: (camera: Camera) => void;
@@ -27,11 +18,11 @@ export function Overview({ data, navigate, onOpen, period, setPeriod }: {
       </section>
     </div>
     <section className="panel feed-panel">
-      <div className="panel-head"><div><h2>Camera overview</h2><p>Preview key areas across the site</p></div><button className="button" onClick={() => navigate('live')}><Video size={16} /> View cameras</button></div>
+      <div className="panel-head"><h2>Camera overview</h2><button className="button" onClick={() => navigate('live')}><Video size={16} /> View cameras</button></div>
       {data.cameras.length ? <div className="feed-grid">{data.cameras.slice(0, 3).map(camera => <CameraFeed key={camera.id} camera={camera} onOpen={() => onOpen(camera)} />)}</div> : <p className="empty">No cameras have been added.</p>}
     </section>
     <section className="panel">
-      <div className="panel-head"><div><h2>Recent PPE incidents</h2><p>Latest detections across the site</p></div><button className="button" onClick={() => navigate('incidents')}>View incidents</button></div>
+      <div className="panel-head"><h2>Recent PPE incidents</h2><button className="button" onClick={() => navigate('incidents')}>View incidents</button></div>
       <IncidentTable rows={data.incidents.slice(0, 4)} data={data} />
     </section>
   </>;
@@ -104,14 +95,16 @@ export function CameraPage({ data, add, update, busy }: {
     <div className="table-scroll" tabIndex={0} role="region" aria-label="Camera inventory"><table>
       <thead><tr>{['Camera', 'Zone', 'Status', 'Assigned model', 'Availability'].map(label => <th scope="col" key={label}>{label}</th>)}</tr></thead>
       <tbody>{rows.map(camera => <tr key={camera.id}><td><strong>{camera.name}</strong><small>{camera.id}</small></td><td>{camera.zone}</td><td><Badge value={camera.status} /></td>
-        <td><select disabled={busy} aria-label={'Assigned model for ' + camera.name} value={camera.modelId ?? ''} onChange={event => update(camera.id, { modelId: event.target.value || null })}>
+        <td>{camera.streamUrl ? (data.models.find(model => model.id === camera.modelId)?.name ?? 'Unassigned') :
+          <select disabled={busy} aria-label={'Assigned model for ' + camera.name} value={camera.modelId ?? ''} onChange={event => update(camera.id, { modelId: event.target.value || null })}>
           <option value="">Unassigned</option>{data.models.map(model => <option key={model.id} value={model.id}>{model.name} {model.version}</option>)}
-        </select></td>
+        </select>}</td>
         <td><select disabled={busy} aria-label={'Availability for ' + camera.name} value={camera.status} onChange={event => update(camera.id, { status: event.target.value as Camera['status'] })}>
           <option>Online</option><option>Offline</option><option>Maintenance</option>
         </select></td></tr>)}</tbody>
     </table>{!rows.length && <p className="empty">No matching cameras.</p>}</div>
     {adding && <Dialog title="Add camera" close={() => setAdding(false)}><form className="form" onSubmit={submit}>
+      <p>Register the camera in the inventory. Live streams are configured in the deployment.</p>
       <label>Camera name<input name="name" required maxLength={80} pattern=".*\S.*" placeholder="e.g. North Gate" /></label>
       <label>Zone<input name="zone" required maxLength={80} pattern=".*\S.*" placeholder="e.g. Site Entrance" /></label>
       <label>Detection model<select name="modelId"><option value="">Unassigned</option>{data.models.map(model => <option key={model.id} value={model.id}>{model.name} {model.version}</option>)}</select></label>
@@ -168,7 +161,7 @@ export function SettingsPage({ settings, save, busy }: { settings: Settings; sav
       <label>Display time zone<select value={draft.timezone} onChange={event => setDraft({ ...draft, timezone: event.target.value })}>
         {[...new Set([settings.timezone, 'Asia/Yangon', 'Asia/Bangkok', 'Asia/Singapore', 'Europe/London', 'America/New_York', 'UTC'])].map(zone => <option key={zone}>{zone}</option>)}
       </select></label>
-      <label className="check"><input type="checkbox" checked={draft.emailAlerts} onChange={event => setDraft({ ...draft, emailAlerts: event.target.checked })} /> PPE incident email alerts</label>
+      <label className="check"><input type="checkbox" checked={draft.emailAlerts} onChange={event => setDraft({ ...draft, emailAlerts: event.target.checked })} /> In-app PPE incident alerts</label>
       <label className="check"><input type="checkbox" checked={draft.offlineAlerts} onChange={event => setDraft({ ...draft, offlineAlerts: event.target.checked })} /> Camera offline alerts</label>
       <button className="button primary" type="submit" disabled={busy}>Save preferences</button>
     </form>

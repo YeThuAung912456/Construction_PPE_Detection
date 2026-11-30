@@ -2,9 +2,97 @@
 
 See the [file-by-file code notes](../docs/code-notes/README.md) for the responsibilities and dependencies of each source and configuration file.
 
-See the [CCTV Unit ID proof of concept](streaming/README.md) for offline H.264 metadata validation and the remaining live-ingress checks.
+Use [Unit ID camera setup](streaming/README.md#unit-id-camera-setup) for authenticated outbound publishing. SiteGuard identifies the camera by its Unit ID.
 
-MediaMTX relays the camera to the React dashboard over HLS and to the C++20 worker over RTSP. The worker uses GStreamer for decoding, OpenCV for image preparation and PPE association, and ONNX Runtime for YOLOX inference. Go receives incident JPEGs and frame observations over gRPC. It stores incident metadata in PostgreSQL and JPEGs under `/events`. React reads `/api/v1` through the generated TypeScript client.
+နေ့စဉ်သုံးနည်းကို [Myanmar User Guide](#myanmar-user-guide) မှာ ကြည့်နိုင်ပါတယ်။
+
+MediaMTX relays the camera to the React dashboard over HLS and to the C++20 worker over RTSP. The worker uses GStreamer for decoding, OpenCV for image preparation and PPE association, and ONNX Runtime for YOLOX or Finalboss YOLO11 inference. Go receives incident JPEGs and frame observations over gRPC. It stores incident metadata in PostgreSQL and JPEGs under `/events`. React reads `/api/v1` through the generated TypeScript client.
+
+## Windows startup guide
+
+**Unit ID နဲ့ ချိတ်မယ်ဆိုရင်** [Unit ID camera setup](streaming/README.md#unit-id-camera-setup) ကို သုံးပါ။ အောက်ကအဆင့်တွေက ရှိပြီးသား RTSP pull setup အတွက်ပါ။
+
+### ၁။ Docker နဲ့ model စစ်ပါ
+
+Docker Desktop ဖွင့်ပါ။ VS Code မှာ `PPE_Construction-main` folder ကိုဖွင့်ပြီး `compose.yaml` ရှိတဲ့ project root မှာ PowerShell Terminal ဖွင့်ပါ။
+
+```powershell
+docker version --format '{{.Server.Version}}'
+Test-Path .env
+Test-Path models/finalboss.onnx
+```
+
+Docker server version တစ်ခု ပေါ်ရပါမယ်။ Model အတွက် `True` ပြရပါမယ်။ Repo ကို စက်အသစ်မှာ clone လုပ်ထားရင် export လုပ်ထားတဲ့ `finalboss.onnx` ကို `models/` ထဲ ထည့်ပါ။
+
+### ၂။ CCTV RTSP URL ထည့်ပါ
+
+CCTV သို့မဟုတ် NVR ရဲ့ RTSP stream URL ရယူပါ။ စက်မှာ VLC ရှိရင် **Media → Open Network Stream** မှာ URL ထည့်ပြီး ပုံထွက်တာ စစ်နိုင်ပါတယ်။ Stream codec ရွေးနိုင်ရင် **H.264** ကို ရွေးပါ။
+
+`.env` မရှိသေးရင် `Copy-Item .env.example .env` နဲ့ ကူးပြီး `POSTGRES_PASSWORD` အတွက် သီးသန့် password တစ်ခု ထည့်ပါ။ ရှိပြီးသား `.env` နဲ့ database volume ကို သုံးနေတယ်ဆိုရင် မူရင်း database password ကို ဆက်သုံးပါ။ အောက်က configuration ကို လက်ရှိ `.env` ထဲမှာ ပြင်ပါ။ RTSP URL က နမူနာပါ။
+
+```dotenv
+CAMERA_SOURCE='rtsp://USERNAME:PASSWORD@192.168.1.50:554/STREAM_PATH'
+MODEL_FORMAT=yolo11
+MODEL_PATH=/models/finalboss.onnx
+INFERENCE_PROVIDER=CPU
+```
+
+Camera credentials ကို local `.env` ထဲမှာ ထားပါ။ RTSP URL ပါတဲ့ log ကို မျှဝေမယ်ဆိုရင် credentials ဖျောက်ပြီးမှ ပို့ပါ။
+
+### ၃။ Project စပြီး dashboard ဖွင့်ပါ
+
+```powershell
+docker compose --profile inference config --quiet
+docker compose --profile inference up --build -d
+docker compose --profile inference ps
+```
+
+ပထမ build မှာ images နဲ့ dependencies download လုပ်တာကြောင့် အချိန်ယူနိုင်ပါတယ်။ Services တက်လာရင် [SiteGuard Dashboard](http://127.0.0.1:8080/) ဖွင့်ပါ။ ပုံမှန်အသုံးပြုချိန် React frontend ကို Docker ကပဲ serve လုပ်ပေးပါတယ်။
+
+- [Live Monitoring](http://127.0.0.1:8080/#live) မှာ **Primary site camera → Play** နှိပ်ပြီး video ရွေ့နေတာ စစ်ပါ။
+- [PPE Incidents](http://127.0.0.1:8080/#incidents) မှာ တကယ့် footage ကနေ ဖြစ်လာတဲ့ incident အချိန်၊ အမျိုးအစားနဲ့ **View snapshot** ကို စစ်ပါ။ Incident မရှိရင် list က အလွတ်ဖြစ်နိုင်ပါတယ်။
+
+### ၄။ ပြဿနာရှာပါ
+
+| တွေ့ရတဲ့အခြေအနေ | စစ်ရမယ့်အချက် |
+| --- | --- |
+| Docker engine error ပေါ်တယ် | Docker Desktop တက်ပြီး `docker version` မှာ Server section ပေါ်တာ စစ်ပါ။ |
+| Dashboard ဖွင့်မရဘူး | `docker compose --profile inference ps` မှာ frontend၊ backend နဲ့ PostgreSQL တက်နေမနေ စစ်ပါ။ `DASHBOARD_PORT` ပြင်ထားရင် browser မှာ အဲဒီ port ကို သုံးပါ။ |
+| Live video မပေါ်ဘူး | `docker compose logs --tail 40 mediamtx` ကြည့်ပြီး RTSP URL၊ channel၊ codec နဲ့ camera network ကို စစ်ပါ။ |
+| Video ပေါ်ပြီး camera health Offline ဖြစ်နေတယ် | `docker compose --profile inference logs --tail 50 worker backend` နဲ့ model load error သို့မဟုတ် worker observation issue ရှိမရှိ စစ်ပါ။ |
+
+### ၅။ ရပ်ပြီး ပြန်ဖွင့်ပါ
+
+```powershell
+docker compose --profile inference stop
+```
+
+ဒီ command က services တွေကို ရပ်ပြီး PostgreSQL data နဲ့ JPEG snapshot volumes ကို ထိန်းထားပါတယ်။ ပြန်ဖွင့်ချိန် `docker compose --profile inference up -d` သုံးပါ။ Source code ပြင်ပြီး image အသစ်လိုရင် `--build` ထည့်ပါ။
+
+## Myanmar User Guide
+
+SiteGuard က CCTV ကြည့်တာ၊ PPE ဖြစ်စဉ် စစ်ဆေးတာနဲ့ Safety report ထုတ်တာအတွက် သုံးတဲ့ platform ပါ။ Services မဖွင့်ရသေးရင် [Windows startup guide](#windows-startup-guide) အတိုင်း စပါ။ ပြီးရင် platform လည်ပတ်နေတဲ့ စက်ပေါ်က browser မှာ [SiteGuard Dashboard](http://127.0.0.1:8080/) ဖွင့်ပါ။
+
+### CCTV ကြည့်ပြီး incident စစ်ဆေးခြင်း
+
+1. **Overview** မှာ ယနေ့ PPE compliance၊ violations နဲ့ active camera အရေအတွက်ကို စစ်ပါ။ **Worker observations** က frame တွေထဲမှာ စစ်ဆေးတွေ့ရှိတဲ့ အကြိမ်ရေဖြစ်ပြီး လူတစ်ယောက်ကို ထပ်ရေတွက်နိုင်ပါတယ်။ Compliance မှာ `—` ပြရင် တွက်ချက်ဖို့ လုံလောက်တဲ့ observation မရှိသေးပါဘူး။
+2. **Live Monitoring** မှာ သက်ဆိုင်ရာ camera ရဲ့ **Play** ကို နှိပ်ပါ။ Camera card ပေါ်က ချဲ့ကြည့်ရန် ခလုတ်နဲ့ ပိုကြီးတဲ့မြင်ကွင်း ဖွင့်နိုင်ပါတယ်။ **Stream unavailable** ပေါ်လာရင် **Retry stream** နှိပ်ပါ။ Video ပေါ်ပြီး **Offline** ပြနေသေးရင် worker က observation မပို့နိုင်တာ ဖြစ်နိုင်ပါတယ်။
+3. **PPE Incidents** မှာ **Open** ကို ရွေးပါ။ **Search incidents** နဲ့ camera အမည်၊ incident ID သို့မဟုတ် ဖြစ်စဉ်အမျိုးအစား ရှာနိုင်ပါတယ်။ **View snapshot** မှာ camera၊ အချိန်နဲ့ severity ကို ပုံနဲ့အတူ ကြည့်ပါ။ Worker အသစ်နဲ့ ဖမ်းယူတဲ့ snapshot တွေမှာ PPE မပြည့်စုံတဲ့ လူကို အနီရောင်၊ တွေ့တဲ့ PPE ကို စိမ်းပြာရောင် box နဲ့ အမှတ်အသားပြထားပါတယ်။
+4. ဖြစ်စဉ်ကို စစ်ဆေးပြီး လိုအပ်တာ ဆောင်ရွက်ပြီးရင် **Resolve** နှိပ်ပါ။ ပြန်စစ်ရန် လိုလာရင် **Resolved** filter ကနေ အဲဒီ record ကို ရှာပြီး **Reopen** နှိပ်ပါ။
+
+### Report ထုတ်ခြင်း
+
+**Reports** ကို သွားပြီး **Last 7 days**, **Last 14 days** သို့မဟုတ် **Last 30 days** ရွေးပါ။ **Export CSV** နှိပ်ပြီး နေ့စဉ် compliance၊ violations နဲ့ worker observations ကို CSV အဖြစ် သိမ်းနိုင်ပါတယ်။
+
+### Camera၊ model နဲ့ notification settings
+
+| စာမျက်နှာ | အသုံးပြုပုံ |
+| --- | --- |
+| **Camera Management** | Camera inventory၊ zone၊ status နဲ့ assigned model ကို ကြည့်ပါ။ **Add camera** က inventory record ထည့်တာဖြစ်ပြီး live stream ချိတ်ဖို့ deployment configuration လိုပါတယ်။ လက်ရှိ primary camera ရဲ့ RTSP URL ကို root `.env` ထဲက `CAMERA_SOURCE` မှာ သတ်မှတ်ပါတယ်။ |
+| **Model Management** | Configured model အမည်၊ version၊ PPE classes နဲ့ assigned camera အရေအတွက်ကို ကြည့်ပါ။ အသုံးပြုမယ့် model file ကို root `.env` ထဲက `MODEL_FORMAT` နဲ့ `MODEL_PATH` မှာ သတ်မှတ်ပါတယ်။ |
+| **Settings** | Site name နဲ့ display time zone ကို ပြင်ပါ။ မြန်မာအချိန်အတွက် **Asia/Yangon** ရွေးပါ။ **In-app PPE incident alerts** နဲ့ **Camera offline alerts** ကို လိုသလို ရွေးပြီး **Save preferences** နှိပ်ပါ။ Alerts ကို အပေါ်ဘက် ခေါင်းလောင်းပုံမှာ ကြည့်ပါ။ |
+
+**Retry connection** ပေါ်လာရင် backend ချိတ်ဆက်မှု ပြန်စမ်းနိုင်ပါတယ်။ Dashboard သို့မဟုတ် camera ပြဿနာ ဆက်ရှိရင် [Windows startup guide ရဲ့ ပြဿနာရှာရန် အဆင့်](#windows-startup-guide) ကို ကြည့်ပါ။
 
 ## Run on Ubuntu
 

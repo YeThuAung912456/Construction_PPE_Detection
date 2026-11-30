@@ -81,14 +81,37 @@ func run() error {
 	if !identifier.MatchString(cameraID) || !mediaPath.MatchString(path) {
 		return errors.New("invalid bootstrap camera configuration")
 	}
-	if _, err := db.Exec(startup, `INSERT INTO models VALUES
-   ('ppe-yolox', 'YOLOX PPE', $1, 'Production', ARRAY['Person','Hard hat','Safety vest'], NULL)
-   ON CONFLICT (id) DO NOTHING`, env("MODEL_VERSION", "1")); err != nil {
+	var modelID, modelName string
+	switch env("MODEL_FORMAT", "yolox") {
+	case "yolox":
+		modelID, modelName = "ppe-yolox", "YOLOX PPE"
+	case "yolo11":
+		modelID, modelName = "ppe-yolo11", "Finalboss YOLO11m"
+	default:
+		return errors.New("MODEL_FORMAT must be yolox or yolo11")
+	}
+	tx, err := db.Begin(startup)
+	if err != nil {
 		return err
 	}
-	if _, err := db.Exec(startup, `INSERT INTO cameras (id,name,zone,model_id,media_path)
-  VALUES ($1,'Primary site camera','Construction zone','ppe-yolox',$2)
-  ON CONFLICT (id) DO NOTHING`, cameraID, path); err != nil {
+	defer tx.Rollback(context.Background())
+	if _, err := tx.Exec(startup, `UPDATE models SET status='Available'
+   WHERE id IN ('ppe-yolox','ppe-yolo11') AND id <> $1 AND status='Production'`, modelID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(startup, `INSERT INTO models (id,name,version,status,classes)
+   VALUES ($1,$2,$3,'Production',ARRAY['Person','Hard hat','Safety vest'])
+   ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name,version=EXCLUDED.version,
+   status=EXCLUDED.status,classes=EXCLUDED.classes`, modelID, modelName, env("MODEL_VERSION", "1")); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(startup, `INSERT INTO cameras (id,name,zone,model_id,media_path)
+   VALUES ($1,'Primary site camera','Construction zone',$3,$2)
+   ON CONFLICT (id) DO UPDATE SET model_id=EXCLUDED.model_id
+   WHERE cameras.media_path=EXCLUDED.media_path`, cameraID, path, modelID); err != nil {
+		return err
+	}
+	if err := tx.Commit(startup); err != nil {
 		return err
 	}
 	imageDir := env("EVENT_IMAGE_DIR", "/events")

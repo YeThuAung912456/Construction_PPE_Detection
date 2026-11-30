@@ -28,6 +28,7 @@ services:
       PGSSLMODE: disable
       BOOTSTRAP_CAMERA_ID: ${CAMERA_ID:-CAM-01}
       BOOTSTRAP_MEDIA_PATH: site
+      MODEL_FORMAT: ${MODEL_FORMAT:-yolox}
       MODEL_VERSION: ${MODEL_VERSION:-1}
     depends_on:
       postgres:

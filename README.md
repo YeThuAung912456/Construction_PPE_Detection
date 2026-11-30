@@ -1,6 +1,8 @@
 # PPE Detect — Construction Site Safety Monitor
 
-For the Go, MediaMTX, and C++ deployment, see the [SiteGuard platform guide](platform/README.md). This README covers the legacy Python application.
+For SiteGuard, see [Unit ID camera setup](platform/streaming/README.md#unit-id-camera-setup), the [Windows startup guide](platform/README.md#windows-startup-guide), and the [Myanmar User Guide](platform/README.md#myanmar-user-guide). The rest of this README covers the legacy Python application.
+
+For the separate FastAPI and Next.js implementation, see [SiteGuard Enterprise](enterprise/README.md).
 
 A self-hosted web platform that runs `models/finalboss.pt` (an Ultralytics
 YOLO model trained on 8 classes) to detect **person / helmet (6 colours) /

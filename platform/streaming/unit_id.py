@@ -14,6 +14,10 @@ class IdentityError(ValueError):
     """The encoded identity cannot be accepted."""
 
 
+class IdentityMissing(IdentityError):
+    """No metadata for this schema was present in the access unit."""
+
+
 def _nals(data: bytes):
     start = None
     for match in START_CODE.finditer(data):
@@ -123,7 +127,7 @@ def validate_unit_id(
             if payload[:16] == schema_uuid.bytes:
                 identities.add(_parse_unit_id(payload[16:]))
     if not identities:
-        raise IdentityError("unit ID missing")
+        raise IdentityMissing("unit ID missing")
     if len(identities) > 1:
         raise IdentityError("conflicting unit IDs")
     if registered_unit_id not in identities:

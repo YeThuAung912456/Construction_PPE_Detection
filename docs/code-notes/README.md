@@ -75,7 +75,6 @@
 - [`frontend/dashboard/src/components.tsx`](./frontend/dashboard/src/components.tsx.md)
 - [`frontend/dashboard/src/pages.tsx`](./frontend/dashboard/src/pages.tsx.md)
 - [`frontend/dashboard/src/styles.css`](./frontend/dashboard/src/styles.css.md)
-- [`frontend/dashboard/src/mock.ts`](./frontend/dashboard/src/mock.ts.md)
 - [`frontend/dashboard/src/types.ts`](./frontend/dashboard/src/types.ts.md)
 - [`frontend/dashboard/src/generated.d.ts`](./frontend/dashboard/src/generated.d.ts.md)
 - [`frontend/dashboard/src/hls-light.d.ts`](./frontend/dashboard/src/hls-light.d.ts.md)

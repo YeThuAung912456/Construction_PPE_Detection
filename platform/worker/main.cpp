@@ -232,14 +232,46 @@ double overlap(const cv::Rect& a, const cv::Rect& b) {
     return intersection / (a.area() + b.area() - intersection);
 }
 
-bool hasPPE(const std::vector<Detection>& detections, const cv::Rect& person, int category) {
-    return std::any_of(detections.begin(), detections.end(), [&](const Detection& detection) {
+const Detection* findPPE(const std::vector<Detection>& detections, const cv::Rect& person, int category) {
+    const auto match = std::find_if(detections.begin(), detections.end(), [&](const Detection& detection) {
         if (detection.category != category) return false;
         const cv::Point center(detection.box.x + detection.box.width / 2, detection.box.y + detection.box.height / 2);
         const double height = static_cast<double>(center.y - person.y) / person.height;
         const bool horizontallyAligned = center.x >= person.x && center.x < person.br().x;
         return horizontallyAligned && (category == 1 ? height >= -0.12 && height <= 0.28 : height >= 0.16 && height <= 0.76);
     });
+    return match == detections.end() ? nullptr : &*match;
+}
+
+void drawEvidenceBox(cv::Mat& image, const cv::Rect& box, const char* label, const cv::Scalar& color) {
+    constexpr int font = cv::FONT_HERSHEY_SIMPLEX;
+    constexpr double scale = 0.57;
+    constexpr int padding = 6;
+    int baseline = 0;
+    const auto text = cv::getTextSize(label, font, scale, 1, &baseline);
+    const int width = std::min(image.cols, text.width + 2 * padding);
+    const int height = text.height + baseline + 2 * padding;
+    const int x = std::clamp(box.x, 0, image.cols - width);
+    const int y = std::clamp(box.y >= height ? box.y - height : box.y, 0, std::max(0, image.rows - height));
+    cv::rectangle(image, box, color, 2, cv::LINE_AA);
+    cv::rectangle(image, cv::Rect(x, y, width, std::min(height, image.rows)), color, cv::FILLED);
+    cv::putText(image, label, {x + padding, y + padding + text.height}, font, scale,
+                cv::Scalar(255, 255, 255), 1, cv::LINE_AA);
+}
+
+std::vector<unsigned char> encodeEvidence(const cv::Mat& frame, const cv::Rect& person,
+                                          const std::array<const Detection*, 2>& ppe) {
+    cv::Mat image = frame.clone();
+    const cv::Scalar teal(109, 105, 0), red(65, 44, 173);
+    if (ppe[1]) drawEvidenceBox(image, ppe[1]->box, "Safety vest", teal);
+    if (ppe[0]) drawEvidenceBox(image, ppe[0]->box, "Hard hat", teal);
+    const char* label = ppe[0] ? "Missing safety vest" :
+        ppe[1] ? "Missing hard hat" : "Missing hard hat and vest";
+    drawEvidenceBox(image, person, label, red);
+    std::vector<unsigned char> jpeg;
+    if (!cv::imencode(".jpg", image, jpeg, {cv::IMWRITE_JPEG_QUALITY, 88}))
+        throw std::runtime_error("could not encode incident snapshot");
+    return jpeg;
 }
 
 class Reporter {
@@ -313,7 +345,6 @@ void process(Detector& detector, Reporter& reporter, const std::string& stream, 
         std::erase_if(tracks, [now, interval](const Track& track) { return now - track.seen > std::max(2500ms, interval * 3); });
         for (auto& track : tracks) track.matched = false;
         uint32_t workers = 0, compliant = 0;
-        std::vector<unsigned char> jpeg;
         for (const auto& detection : detections) {
             if (detection.category != 0) continue;
             ++workers;
@@ -327,22 +358,24 @@ void process(Detector& detector, Reporter& reporter, const std::string& stream, 
             best->box = detection.box;
             best->seen = now;
             best->matched = true;
-            bool protectedWorker = true;
+            const std::array<const Detection*, 2> ppe{
+                findPPE(detections, detection.box, 1), findPPE(detections, detection.box, 2),
+            };
+            std::vector<unsigned char> jpeg;
             for (int item = 0; item < 2; ++item) {
-                if (hasPPE(detections, detection.box, item + 1)) {
+                if (ppe[item]) {
                     best->missing[item] = 0;
                     best->reported[item] = false;
                     continue;
                 }
-                protectedWorker = false;
                 best->missing[item] = std::min(3, best->missing[item] + 1);
                 if (best->missing[item] < 3 || best->reported[item]) continue;
-                if (jpeg.empty()) cv::imencode(".jpg", frame, jpeg, {cv::IMWRITE_JPEG_QUALITY, 82});
+                if (jpeg.empty()) jpeg = encodeEvidence(frame, detection.box, ppe);
                 reporter.enqueue(item == 0 ? "Missing hard hat" : "Missing safety vest",
                                  item == 0 ? "High" : "Medium", jpeg);
                 best->reported[item] = true;
             }
-            if (protectedWorker) ++compliant;
+            if (ppe[0] && ppe[1]) ++compliant;
         }
         if (now >= nextObservation) {
             reporter.observe(workers, compliant);

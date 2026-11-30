@@ -1,0 +1,32 @@
+services:
+  backend:
+    environment:
+      BOOTSTRAP_CAMERA_ID: ${UNIT_ID:?Set UNIT_ID in .env}
+      BOOTSTRAP_MEDIA_PATH: approved_${UNIT_ID:?Set UNIT_ID in .env}
+  worker:
+    environment:
+      CAMERA_ID: ${UNIT_ID:?Set UNIT_ID in .env}
+      STREAM_URL: rtsp://mediamtx:8554/approved_${UNIT_ID:?Set UNIT_ID in .env}
+  mediamtx:
+    environment:
+      MTX_PATHS_SITE_SOURCE: !reset null
+    volumes:
+      - ./platform/deploy/mediamtx-approved.yml:/mediamtx.yml:ro
+    ports: !reset []
+  unit-ingress:
+    image: bluenviron/mediamtx:1.12.3
+    restart: unless-stopped
+    volumes:
+      - ./platform/deploy/mediamtx-ingress.yml:/mediamtx.yml:ro
+    ports:
+      - "${UNIT_PUBLISH_BIND:?Set the SiteGuard LAN interface IP}:${UNIT_PUBLISH_PORT:-8554}:8554"
+  unit-gate:
+    build:
+      context: ./platform/streaming
+    restart: unless-stopped
+    environment:
+      UNIT_ID: ${UNIT_ID:?Set UNIT_ID in .env}
+      UNIT_PUBLISH_PASSWORD: ${UNIT_PUBLISH_PASSWORD:?Set UNIT_PUBLISH_PASSWORD in .env}
+    depends_on:
+      - unit-ingress
+      - mediamtx

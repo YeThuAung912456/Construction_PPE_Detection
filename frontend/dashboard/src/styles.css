@@ -42,13 +42,12 @@ small { font-size: .8125rem; }
 .sidebar-footer { display: flex; align-items: center; gap: 8px; color: #aab8ce; border-top: 1px solid #2d3a50; padding: 15px 8px 0; margin-top: auto; font-size: .8125rem; }
 .workspace { margin-left: var(--sidebar-width); }
 .topbar { height: 65px; display: flex; justify-content: space-between; align-items: center; padding: 0 clamp(18px, 2.5vw, 38px); gap: 12px; border-bottom: 1px solid var(--border); background: #fff; }
-.breadcrumb, .header-actions, .profile-button, .date-chip, .demo-tag, .button, .actions { display: flex; align-items: center; gap: 8px; }
+.breadcrumb, .header-actions, .profile-button, .date-chip, .button, .actions { display: flex; align-items: center; gap: 8px; }
 .breadcrumb { font-size: .875rem; color: var(--muted); }
 .breadcrumb strong { color: #17243b; }
 .crumb-divider { color: #8090a4; }
 .header-actions { gap: 15px; }
-.demo-tag { white-space: nowrap; color: #805116; font-size: .8125rem; font-weight: 650; padding: 5px 9px; background: #fff5e6; border: 1px solid #f5dfbf; border-radius: 20px; }
-.demo-tag i, .live-pill i, .badge i, .dot { width: 7px; height: 7px; flex: 0 0 7px; border-radius: 50%; background: currentColor; }
+.live-pill i, .badge i, .dot { width: 7px; height: 7px; flex: 0 0 7px; border-radius: 50%; background: currentColor; }
 .icon-button, .profile-button { color: #40516a; border: 0; background: transparent; border-radius: 7px; min-height: 36px; }
 .icon-button { display: inline-grid; place-items: center; min-width: 36px; padding: 0; }
 .icon-button:hover, .profile-button:hover { background: #edf3fa; color: #18263d; }
@@ -59,7 +58,6 @@ small { font-size: .8125rem; }
 .menu, .scrim { display: none; }
 main { max-width: 1680px; margin: 0 auto; padding: 28px clamp(18px, 2.5vw, 38px) 40px; display: grid; gap: 18px; outline: none; }
 .page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 14px; margin-bottom: 3px; }
-.page-head p { margin-top: 8px; font-size: 1rem; color: var(--muted); line-height: 1.5; }
 .date-chip, .button, select, input:not([type="checkbox"]) { min-height: 38px; border: 1px solid #dce4ef; border-radius: 8px; background: #fff; color: #34455e; font-size: .875rem; }
 .date-chip, .button { white-space: nowrap; padding: 0 11px; font-weight: 650; }
 .date-chip { flex: 0 0 auto; }
@@ -114,7 +112,7 @@ select { padding: 0 30px 0 10px; appearance: none; background-image: url("data:i
 .feed-image:has(video) .feed-id { display: none; }
 .feed-button { top: 8px; right: 8px; border: 1px solid #ffffff40; display: grid; place-items: center; min-height: 30px; min-width: 30px; }
 .feed-button:hover { background: #314360; }
-.evidence-link { text-decoration: underline; text-underline-offset: 2px; }
+.evidence-link { border: 0; padding: 2px 0; color: #1c547d; background: transparent; font: inherit; font-weight: 650; text-decoration: underline; text-underline-offset: 3px; }
 .feed-caption { display: flex; align-items: center; gap: 8px; padding: 8px 10px; color: #52677f; }
 .feed-caption strong, .feed-caption small { display: block; }
 .feed-caption strong { color: #17243b; font-size: .875rem; }
@@ -153,6 +151,11 @@ td small { display: block; color: var(--muted); margin-top: 3px; }
 .form button { justify-self: start; }
 dialog { width: min(500px, calc(100% - 32px)); padding: 0; border: 1px solid var(--border); color: #152238; border-radius: 12px; }
 dialog:has(.preview-dialog) { width: min(780px, calc(100% - 32px)); }
+dialog:has(.evidence-preview) { width: min(980px, calc(100% - 32px)); }
+.evidence-preview { padding: 0 16px 16px; }
+.evidence-preview img { display: block; width: 100%; max-height: 70vh; object-fit: contain; border-radius: 8px; background: #111c2b; }
+.evidence-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; padding-top: 12px; color: var(--muted); font-size: .875rem; }
+.evidence-meta span:first-child { color: #152238; font-weight: 650; }
 dialog::backdrop { background: #10192caa; }
 .dialog-head, .notice { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 11px 16px; }
 .preview-dialog { padding: 0 15px 15px; }
@@ -189,7 +192,6 @@ dialog::backdrop { background: #10192caa; }
 }
 @media (max-width: 390px) {
   .feed-grid { grid-template-columns: 1fr; }
-  .demo-tag { display: none; }
 }
 
 .brand-row { display: flex; align-items: center; justify-content: space-between; gap: 4px; }

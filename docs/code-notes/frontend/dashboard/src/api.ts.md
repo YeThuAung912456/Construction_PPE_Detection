@@ -4,14 +4,13 @@
 
 ## တာဝန်
 
-Go API typed client နဲ့ browser-local demo data adapter ကို siteApi တစ်ခုတည်းအဖြစ် ပေးတယ်။
+Go API ကို `siteApi` typed client ကနေ ခေါ်တယ်။
 
 ## ချိတ်ဆက်ထားတဲ့ဖိုင်များ
 
 - [frontend/dashboard/src/generated.d.ts](generated.d.ts.md)
-- [frontend/dashboard/src/mock.ts](mock.ts.md)
 - [frontend/dashboard/src/main.tsx](main.tsx.md)
 
 ## ပြင်ပြီး စစ်ဆေးရန်
 
-Camera၊ incident နဲ့ settings mutations ကို demo နဲ့ API mode နှစ်ခုလုံး စစ်ပါ။
+Camera၊ incident နဲ့ settings ပြင်ပြီး Go API နဲ့ PostgreSQL ထဲမှာ update ဖြစ်တာ စစ်ပါ။

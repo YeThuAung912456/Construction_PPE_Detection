@@ -1,0 +1,34 @@
+name: siteguard-enterprise
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: enterprise
+      POSTGRES_DB: enterprise
+      POSTGRES_PASSWORD: ${ENTERPRISE_DB_PASSWORD:?Set ENTERPRISE_DB_PASSWORD}
+    volumes: [database:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "enterprise", "-d", "enterprise"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+  api:
+    image: siteguard-enterprise-api
+    build: ./backend
+    environment:
+      PGHOST: db
+      PGUSER: enterprise
+      PGDATABASE: enterprise
+      PGPASSWORD: ${ENTERPRISE_DB_PASSWORD:?Set ENTERPRISE_DB_PASSWORD}
+      ADMIN_PASSWORD: ${ENTERPRISE_ADMIN_PASSWORD:?Set ENTERPRISE_ADMIN_PASSWORD}
+      INGRESS_TOKEN: ${ENTERPRISE_INGRESS_TOKEN:?Set ENTERPRISE_INGRESS_TOKEN}
+    depends_on:
+      db:
+        condition: service_healthy
+  dashboard:
+    image: siteguard-enterprise-dashboard
+    build: ./frontend
+    depends_on: [api]
+    ports: ["127.0.0.1:${ENTERPRISE_PORT:-8180}:3000"]
+volumes:
+  database:

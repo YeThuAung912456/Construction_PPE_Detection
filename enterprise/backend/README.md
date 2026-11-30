@@ -1,0 +1,5 @@
+# Enterprise API
+
+FastAPI serves administrator sessions and device registration under `/api/v1`. Startup provisions the first administrator and initializes the PostgreSQL tables. PostgreSQL stores password verifiers and digests of session and publisher tokens. The enrollment response returns the publisher credential once.
+
+`POST /internal/publisher/verify` checks the caller's service bearer token and the provided Unit ID and publisher credential. A successful `204` authorizes the credentials. The future ingress must still validate the H.264 metadata and control stream access.

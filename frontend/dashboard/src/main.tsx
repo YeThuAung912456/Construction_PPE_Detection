@@ -2,19 +2,19 @@ import { Activity, Bell, CalendarDays, Camera as CameraIcon, ChevronDown, Circle
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { siteApi } from './api';
-import { CameraFeed, dateLabel } from './components';
-import { CameraPage, Dialog, IncidentsPage, LivePage, ModelsPage, Overview, ReportsPage, SettingsPage } from './pages';
+import { CameraFeed, dateLabel, Dialog } from './components';
+import { CameraPage, IncidentsPage, LivePage, ModelsPage, Overview, ReportsPage, SettingsPage } from './pages';
 import type { Camera, Period, SiteData } from './types';
 import './styles.css';
 
 const navigation = {
-  overview: { label: 'Overview', title: 'Safety overview', description: 'Monitor PPE compliance, camera health, and safety incidents across your site.', icon: LayoutDashboard },
-  live: { label: 'Live Monitoring', title: 'Live CCTV monitoring', description: 'Monitor connected cameras and review site snapshots.', icon: Radio },
-  cameras: { label: 'Camera Management', title: 'Camera management', description: 'Manage camera inventory, model assignments, and availability.', icon: CameraIcon },
-  incidents: { label: 'PPE Incidents', title: 'PPE incidents', description: 'Review detections and track incident resolutions.', icon: CircleAlert },
-  reports: { label: 'Reports', title: 'Safety reports', description: 'Review daily compliance and export safety metrics.', icon: FileBarChart2 },
-  models: { label: 'Model Management', title: 'Model management', description: 'Review model versions, detection classes, and camera assignments.', icon: Layers3 },
-  settings: { label: 'Settings', title: 'Settings', description: 'Configure the site and alert preferences.', icon: SettingsIcon },
+  overview: { label: 'Overview', title: 'Safety overview', icon: LayoutDashboard },
+  live: { label: 'Live Monitoring', title: 'Live CCTV monitoring', icon: Radio },
+  cameras: { label: 'Camera Management', title: 'Camera management', icon: CameraIcon },
+  incidents: { label: 'PPE Incidents', title: 'PPE incidents', icon: CircleAlert },
+  reports: { label: 'Reports', title: 'Safety reports', icon: FileBarChart2 },
+  models: { label: 'Model Management', title: 'Model management', icon: Layers3 },
+  settings: { label: 'Settings', title: 'Settings', icon: SettingsIcon },
 };
 
 type Page = keyof typeof navigation;
@@ -84,7 +84,7 @@ function App() {
           setLoadError(error instanceof Error ? error.message : 'Could not load site data.');
         }
       } finally {
-        if (!siteApi.isDemo && !request.signal.aborted) timer = setTimeout(refresh, 5000);
+        if (!request.signal.aborted) timer = setTimeout(refresh, 5000);
       }
     }
     void refresh();
@@ -124,7 +124,7 @@ function App() {
     <a className="skip-link" href="#main-content" onClick={event => { event.preventDefault(); document.getElementById('main-content')?.focus(); }}>Skip to content</a>
     <aside id="workspace-nav" className={'sidebar ' + (showMenu ? 'sidebar-open' : '')}>
       <div className="brand-row"><a href="#overview" onClick={() => { if (page === 'overview' && showMenu) closeMenu(); }} className="brand"><span className="brand-icon"><HardHat size={24} /></span><span><strong>SiteGuard<span>.</span></strong><small>SAFETY OPERATIONS</small></span></a><button ref={menuClose} className="icon-button mobile-close" aria-label="Close navigation" onClick={closeMenu}><X size={21} /></button></div>
-      <div className="site-summary"><span className="site-icon"><Activity size={17} /></span><span><strong>{data?.settings.siteName ?? 'Construction site'}</strong><small>{siteApi.isDemo ? 'Demo workspace' : 'Monitoring workspace'}</small></span></div>
+      <div className="site-summary"><span className="site-icon"><Activity size={17} /></span><span><strong>{data?.settings.siteName ?? 'Construction site'}</strong><small>Monitoring workspace</small></span></div>
       <nav aria-label="Main navigation">
         <div className="nav-label">WORKSPACE</div>
         {routes.map(key => {
@@ -141,12 +141,11 @@ function App() {
         <span>Workspace</span><span className="crumb-divider">/</span><strong>{navigation[page].label}</strong>
       </div>
       <div className="header-actions">
-        {siteApi.isDemo && <span className="demo-tag"><i /> Demo mode</span>}
         <button className="icon-button notification-button" aria-label={'Notifications, ' + alertCount + ' alerts'} onClick={() => setNotifications(true)}><Bell size={20} />{alertCount > 0 && <i />}</button>
         <button className="profile-button" onClick={() => navigate('settings')} aria-label="Site settings"><span className="avatar"><SettingsIcon size={17} /></span><span className="profile-text">Site settings</span><ChevronDown size={15} /></button>
       </div></header>
       <main id="main-content" tabIndex={-1}>
-        <div className="page-head"><div><h1 ref={heading} tabIndex={-1}>{navigation[page].title}</h1><p>{navigation[page].description}</p></div>
+        <div className="page-head"><h1 ref={heading} tabIndex={-1}>{navigation[page].title}</h1>
           {data && <span className="date-chip"><CalendarDays size={17} /> {dateLabel(data.observedAt, data.settings.timezone)}, {new Intl.DateTimeFormat('en', { year: 'numeric', timeZone: data.settings.timezone }).format(new Date(data.observedAt))}</span>}
         </div>
         {loadError && <div className="panel load-state" role="alert"><p>{loadError}</p><button className="button" onClick={() => retry(value => value + 1)}>Retry connection</button></div>}

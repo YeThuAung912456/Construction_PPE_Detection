@@ -1,0 +1,11 @@
+logLevel: info
+rtspTransports: [tcp]
+rtmp: no
+hls: yes
+hlsVariant: mpegts
+webrtc: no
+srt: no
+paths:
+  '~^approved_CCTV-[0-9]{6}$':
+    source: publisher
+    overridePublisher: no
