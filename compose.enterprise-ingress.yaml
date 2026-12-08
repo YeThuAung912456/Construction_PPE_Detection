@@ -1,0 +1,12 @@
+services:
+  unit-gate:
+    environment:
+      UNIT_REGISTRY_VERIFY_URL: http://api:8000/internal/publisher/verify
+      ENTERPRISE_INGRESS_TOKEN: ${ENTERPRISE_INGRESS_TOKEN:?Set ENTERPRISE_INGRESS_TOKEN in enterprise/.env}
+    networks:
+      - default
+      - enterprise
+networks:
+  enterprise:
+    external: true
+    name: ${ENTERPRISE_NETWORK:-siteguard-enterprise_default}

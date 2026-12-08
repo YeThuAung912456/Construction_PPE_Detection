@@ -26,12 +26,13 @@ COPY worker/ ./worker/
 RUN cmake -S worker -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j2
 
 FROM ubuntu:24.04
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates python3 \
   libopencv-core406t64 libopencv-imgproc406t64 libopencv-imgcodecs406t64 libopencv-dnn406t64 \
   libgstreamer1.0-0 libgstreamer-plugins-base1.0-0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
   gstreamer1.0-plugins-bad gstreamer1.0-libav libgrpc++1.51t64 libprotobuf32t64 && rm -rf /var/lib/apt/lists/*
 COPY --from=build /opt/ort/lib/ /opt/ort/lib/
 COPY --from=build /src/build/siteguard-worker /usr/local/bin/
+COPY worker/supervise.py /usr/local/bin/siteguard-supervise.py
 ENV LD_LIBRARY_PATH=/opt/ort/lib
 USER 10002:10002
-ENTRYPOINT ["siteguard-worker"]
+ENTRYPOINT ["python3", "-B", "/usr/local/bin/siteguard-supervise.py"]

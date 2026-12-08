@@ -1,5 +1,7 @@
 # SiteGuard platform
 
+See [Platform roles and permissions](roles.md) for the Admin and User rules and their verification criteria.
+
 See the [file-by-file code notes](../docs/code-notes/README.md) for the responsibilities and dependencies of each source and configuration file.
 
 Use [Unit ID camera setup](streaming/README.md#unit-id-camera-setup) for authenticated outbound publishing. SiteGuard identifies the camera by its Unit ID.
@@ -28,7 +30,7 @@ Docker server version တစ်ခု ပေါ်ရပါမယ်။ Model �
 
 CCTV သို့မဟုတ် NVR ရဲ့ RTSP stream URL ရယူပါ။ စက်မှာ VLC ရှိရင် **Media → Open Network Stream** မှာ URL ထည့်ပြီး ပုံထွက်တာ စစ်နိုင်ပါတယ်။ Stream codec ရွေးနိုင်ရင် **H.264** ကို ရွေးပါ။
 
-`.env` မရှိသေးရင် `Copy-Item .env.example .env` နဲ့ ကူးပြီး `POSTGRES_PASSWORD` အတွက် သီးသန့် password တစ်ခု ထည့်ပါ။ ရှိပြီးသား `.env` နဲ့ database volume ကို သုံးနေတယ်ဆိုရင် မူရင်း database password ကို ဆက်သုံးပါ။ အောက်က configuration ကို လက်ရှိ `.env` ထဲမှာ ပြင်ပါ။ RTSP URL က နမူနာပါ။
+`.env` မရှိသေးရင် `Copy-Item .env.example .env` နဲ့ ကူးပြီး `POSTGRES_PASSWORD` အတွက် သီးသန့် password တစ်ခု ထည့်ပါ။ ရှိပြီးသား database volume အတွက် မူရင်း database password ကို ဆက်သုံးပါ။ Platform Admin account ကို ပထမဆုံးဖန်တီးဖို့ `PLATFORM_ADMIN_PASSWORD` မှာ 16–72 bytes ပါတဲ့ သီးသန့် password ထည့်ပါ။ Dashboard မှာ username `admin` နဲ့ ဝင်နိုင်ပါတယ်။ အောက်က RTSP URL က နမူနာပါ။
 
 ```dotenv
 CAMERA_SOURCE='rtsp://USERNAME:PASSWORD@192.168.1.50:554/STREAM_PATH'
@@ -89,7 +91,7 @@ SiteGuard က CCTV ကြည့်တာ၊ PPE ဖြစ်စဉ် စစ်�
 | စာမျက်နှာ | အသုံးပြုပုံ |
 | --- | --- |
 | **Camera Management** | Camera inventory၊ zone၊ status နဲ့ assigned model ကို ကြည့်ပါ။ **Add camera** က inventory record ထည့်တာဖြစ်ပြီး live stream ချိတ်ဖို့ deployment configuration လိုပါတယ်။ လက်ရှိ primary camera ရဲ့ RTSP URL ကို root `.env` ထဲက `CAMERA_SOURCE` မှာ သတ်မှတ်ပါတယ်။ |
-| **Model Management** | Configured model အမည်၊ version၊ PPE classes နဲ့ assigned camera အရေအတွက်ကို ကြည့်ပါ။ အသုံးပြုမယ့် model file ကို root `.env` ထဲက `MODEL_FORMAT` နဲ့ `MODEL_PATH` မှာ သတ်မှတ်ပါတယ်။ |
+| **Model Management** | Model အမည်၊ version၊ PPE classes နဲ့ assigned camera အရေအတွက်ကို ကြည့်ပါ။ Admin က **Select model** နဲ့ အသုံးပြုမယ့် model ကို ရွေးနိုင်ပါတယ်။ Root `.env` ထဲက `MODEL_FORMAT` နဲ့ `MODEL_PATH` က deployment ရဲ့ initial model နဲ့ custom artifact path သတ်မှတ်ဖို့ ဖြစ်ပါတယ်။ |
 | **Settings** | Site name နဲ့ display time zone ကို ပြင်ပါ။ မြန်မာအချိန်အတွက် **Asia/Yangon** ရွေးပါ။ **In-app PPE incident alerts** နဲ့ **Camera offline alerts** ကို လိုသလို ရွေးပြီး **Save preferences** နှိပ်ပါ။ Alerts ကို အပေါ်ဘက် ခေါင်းလောင်းပုံမှာ ကြည့်ပါ။ |
 
 **Retry connection** ပေါ်လာရင် backend ချိတ်ဆက်မှု ပြန်စမ်းနိုင်ပါတယ်။ Dashboard သို့မဟုတ် camera ပြဿနာ ဆက်ရှိရင် [Windows startup guide ရဲ့ ပြဿနာရှာရန် အဆင့်](#windows-startup-guide) ကို ကြည့်ပါ။
@@ -104,7 +106,7 @@ Use Docker Engine with the Compose plugin, or replace `docker compose` with `pod
 4. Place a compatible trained artifact at `models/ppe.onnx` and start inference with `docker compose --profile inference up --build -d`.
 5. Review `docker compose logs -f worker backend mediamtx` and open **PPE Incidents** to inspect event snapshots.
 
-To run the exported `models/finalboss.onnx` checkpoint instead, set the following in the root `.env` before starting the inference profile.
+For a new deployment that starts with the exported `models/finalboss.onnx` checkpoint, set the following in the root `.env` before starting the inference profile. For an existing deployment, sign in as Admin and select the model from **Model Management**.
 
 ```dotenv
 MODEL_FORMAT=yolo11

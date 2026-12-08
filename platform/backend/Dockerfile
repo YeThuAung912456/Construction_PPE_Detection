@@ -6,6 +6,7 @@ RUN go mod download && go install google.golang.org/protobuf/cmd/protoc-gen-go@v
 COPY backend/ .
 COPY proto/ ./proto/
 RUN protoc -I proto --go_out=. --go_opt=module=siteguard --go-grpc_out=. --go-grpc_opt=module=siteguard proto/incident.proto \
+    && CGO_ENABLED=0 go test -mod=readonly ./... \
     && CGO_ENABLED=0 go build -mod=readonly -trimpath -o /siteguard .
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tzdata && rm -rf /var/lib/apt/lists/* \

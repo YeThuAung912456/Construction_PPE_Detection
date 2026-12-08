@@ -72,9 +72,9 @@ export function LivePage({ cameras, onOpen }: { cameras: Camera[]; onOpen: (came
   </section>;
 }
 
-export function CameraPage({ data, add, update, busy }: {
-  data: SiteData; add: (camera: Pick<Camera, 'name' | 'zone' | 'modelId'>) => Promise<boolean>;
-  update: (id: string, change: Partial<Pick<Camera, 'status' | 'modelId'>>) => void; busy: boolean;
+export function CameraPage({ data, add, update, busy, admin }: {
+  data: SiteData; add: (camera: Pick<Camera, 'name' | 'zone'> & Partial<Pick<Camera, 'modelId'>>) => Promise<boolean>;
+  update: (id: string, change: Partial<Pick<Camera, 'status' | 'modelId'>>) => void; busy: boolean; admin: boolean;
 }) {
   const [adding, setAdding] = useState(false);
   const [status, setStatus] = useState('');
@@ -85,7 +85,7 @@ export function CameraPage({ data, add, update, busy }: {
     const name = String(fields.get('name')).trim();
     const zone = String(fields.get('zone')).trim();
     if (!name || !zone) return;
-    if (await add({ name, zone, modelId: String(fields.get('modelId')) || null })) setAdding(false);
+    if (await add({ name, zone, ...(admin && { modelId: String(fields.get('modelId')) || null }) })) setAdding(false);
   }
   return <section className="panel">
     <div className="panel-head"><div><h2>Camera inventory</h2><p>{data.cameras.length} registered devices</p></div><div className="actions">
@@ -95,7 +95,7 @@ export function CameraPage({ data, add, update, busy }: {
     <div className="table-scroll" tabIndex={0} role="region" aria-label="Camera inventory"><table>
       <thead><tr>{['Camera', 'Zone', 'Status', 'Assigned model', 'Availability'].map(label => <th scope="col" key={label}>{label}</th>)}</tr></thead>
       <tbody>{rows.map(camera => <tr key={camera.id}><td><strong>{camera.name}</strong><small>{camera.id}</small></td><td>{camera.zone}</td><td><Badge value={camera.status} /></td>
-        <td>{camera.streamUrl ? (data.models.find(model => model.id === camera.modelId)?.name ?? 'Unassigned') :
+        <td>{camera.streamUrl || !admin ? (data.models.find(model => model.id === camera.modelId)?.name ?? 'Unassigned') :
           <select disabled={busy} aria-label={'Assigned model for ' + camera.name} value={camera.modelId ?? ''} onChange={event => update(camera.id, { modelId: event.target.value || null })}>
           <option value="">Unassigned</option>{data.models.map(model => <option key={model.id} value={model.id}>{model.name} {model.version}</option>)}
         </select>}</td>
@@ -107,7 +107,7 @@ export function CameraPage({ data, add, update, busy }: {
       <p>Register the camera in the inventory. Live streams are configured in the deployment.</p>
       <label>Camera name<input name="name" required maxLength={80} pattern=".*\S.*" placeholder="e.g. North Gate" /></label>
       <label>Zone<input name="zone" required maxLength={80} pattern=".*\S.*" placeholder="e.g. Site Entrance" /></label>
-      <label>Detection model<select name="modelId"><option value="">Unassigned</option>{data.models.map(model => <option key={model.id} value={model.id}>{model.name} {model.version}</option>)}</select></label>
+      {admin && <label>Detection model<select name="modelId"><option value="">Unassigned</option>{data.models.map(model => <option key={model.id} value={model.id}>{model.name} {model.version}</option>)}</select></label>}
       <button type="submit" className="button primary" disabled={busy}><CameraIcon size={17} /> Add camera</button>
     </form></Dialog>}
   </section>;
@@ -143,12 +143,13 @@ export function ReportsPage({ data, period, setPeriod }: { data: SiteData; perio
     </section></>;
 }
 
-export function ModelsPage({ data }: { data: SiteData }) {
+export function ModelsPage({ data, select, busy }: { data: SiteData; select?: (modelId: string) => void; busy: boolean }) {
   return <div className="model-grid">{data.models.map(model => <article className="panel model" key={model.id}>
-    <div className="model-head"><span className="metric-icon purple"><Layers3 size={21} /></span><Badge value={model.status} /></div>
+    <div className="model-head"><span className="metric-icon purple"><Layers3 size={21} /></span><Badge value={model.status === 'Production' ? 'Selected' : model.status} /></div>
     <h2>{model.name}</h2><p>Version {model.version}</p>
     <div className="model-stats"><div><strong>{model.precision == null ? '—' : model.precision + '%'}</strong><small>Validation precision</small></div><div><strong>{data.cameras.filter(camera => camera.modelId === model.id).length}</strong><small>Assigned cameras</small></div></div>
     <div className="tags">{model.classes.map(label => <span key={label}>{label}</span>)}</div>
+    {select && model.status !== 'Production' && <button className="button" disabled={busy} onClick={() => select(model.id)}>Select model</button>}
   </article>)}{!data.models.length && <p className="empty">No detection models available.</p>}</div>;
 }
 

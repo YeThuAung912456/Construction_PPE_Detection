@@ -4,6 +4,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-rtsp \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
-COPY unit_id.py gate.py ./
+COPY unit_id.py gate.py publisher_auth.py ./
 USER 10003:10003
 ENTRYPOINT ["/usr/bin/python3", "-B", "-u", "gate.py"]

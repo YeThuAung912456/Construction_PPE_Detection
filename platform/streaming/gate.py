@@ -15,6 +15,7 @@ import gi
 gi.require_version("Gst", "1.0")
 from gi.repository import Gst
 
+from publisher_auth import registry_verifier
 from unit_id import IdentityError, IdentityMissing, MAX_ACCESS_UNIT, UNIT_ID, validate_unit_id
 
 SCHEMA_UUID = UUID("5db432d0-4cd9-48c6-ae98-0000014c312b")
@@ -23,7 +24,7 @@ GATE_TTL = 15
 INPUT_FORMAT = "video/x-h264,stream-format=byte-stream,alignment=au"
 
 
-def auth_handler(device, password, reader_password):
+def auth_handler(device, verify_publisher, reader_password):
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             try:
@@ -34,16 +35,16 @@ def auth_handler(device, password, reader_password):
                 if not isinstance(request, dict):
                     raise ValueError
                 key = request.get("password")
-                expected = {
-                    ("publish", device): password,
-                    ("read", READER): reader_password,
-                }.get((request.get("action"), request.get("user")))
                 allowed = (
                     request.get("protocol") == "rtsp"
                     and request.get("path") == device
                     and isinstance(key, str)
-                    and expected is not None
-                    and compare_digest(key.encode(), expected.encode())
+                    and (
+                        (request.get("action") == "publish" and request.get("user") == device
+                         and verify_publisher(device, key))
+                        or (request.get("action") == "read" and request.get("user") == READER
+                            and compare_digest(key.encode(), reader_password.encode()))
+                    )
                 )
             except (ValueError, TypeError):
                 allowed = False
@@ -135,15 +136,25 @@ def relay(device, reader_password, stop):
 
 def main():
     device = os.environ["UNIT_ID"]
-    password = os.environ["UNIT_PUBLISH_PASSWORD"]
-    if not UNIT_ID.fullmatch(device) or len(password) < 16:
-        raise SystemExit("Set a CCTV-000000 Unit ID and a publisher password of at least 16 characters.")
+    if not UNIT_ID.fullmatch(device):
+        raise SystemExit("unit-gate configuration: set a CCTV-000000 Unit ID.")
+    registry_url = os.getenv("UNIT_REGISTRY_VERIFY_URL")
+    if registry_url:
+        token = os.environ["ENTERPRISE_INGRESS_TOKEN"]
+        verify_publisher = registry_verifier(registry_url, token)
+    else:
+        password = os.environ["UNIT_PUBLISH_PASSWORD"]
+        if len(password) < 16:
+            raise SystemExit("unit-gate configuration: set a publisher password of at least 16 characters.")
+
+        def verify_publisher(_device, key):
+            return compare_digest(key.encode(), password.encode())
     reader_password = token_hex(24)
     stop = Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())
     Gst.init(None)
-    auth = ThreadingHTTPServer(("", 8081), auth_handler(device, password, reader_password))
+    auth = ThreadingHTTPServer(("", 8081), auth_handler(device, verify_publisher, reader_password))
     Thread(target=auth.serve_forever, daemon=True).start()
     try:
         while not stop.is_set():

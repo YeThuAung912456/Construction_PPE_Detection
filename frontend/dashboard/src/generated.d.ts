@@ -60,7 +60,7 @@ export interface paths {
                     "application/json": {
                         name: string;
                         zone: string;
-                        modelId: string | null;
+                        modelId?: string | null;
                     };
                 };
             };

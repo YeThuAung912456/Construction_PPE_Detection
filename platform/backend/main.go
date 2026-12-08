@@ -10,6 +10,7 @@ import (
 	"image/jpeg"
 	"io"
 	"log"
+	"mime"
 	"net"
 	"net/http"
 	"os"
@@ -48,6 +49,7 @@ type app struct {
 	events.UnimplementedEventIngestServer
 	db       *pgxpool.Pool
 	imageDir string
+	models   map[string]inferenceModel
 }
 
 func env(key, fallback string) string {
@@ -76,6 +78,9 @@ func run() error {
 	if _, err := db.Exec(startup, schema); err != nil {
 		return fmt.Errorf("initialize schema: %w", err)
 	}
+	if err := bootstrapAdmin(startup, db); err != nil {
+		return fmt.Errorf("platform accounts bootstrap: %w", err)
+	}
 
 	cameraID, path := env("BOOTSTRAP_CAMERA_ID", "CAM-01"), env("BOOTSTRAP_MEDIA_PATH", "site")
 	if !identifier.MatchString(cameraID) || !mediaPath.MatchString(path) {
@@ -95,14 +100,29 @@ func run() error {
 		return err
 	}
 	defer tx.Rollback(context.Background())
-	if _, err := tx.Exec(startup, `UPDATE models SET status='Available'
-   WHERE id IN ('ppe-yolox','ppe-yolo11') AND id <> $1 AND status='Production'`, modelID); err != nil {
-		return err
-	}
 	if _, err := tx.Exec(startup, `INSERT INTO models (id,name,version,status,classes)
    VALUES ($1,$2,$3,'Production',ARRAY['Person','Hard hat','Safety vest'])
    ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name,version=EXCLUDED.version,
    status=EXCLUDED.status,classes=EXCLUDED.classes`, modelID, modelName, env("MODEL_VERSION", "1")); err != nil {
+		return err
+	}
+	models := modelCatalog(env("MODEL_FORMAT", "yolox"))
+	for id, model := range models {
+		if id == modelID {
+			continue
+		}
+		if _, err := tx.Exec(startup, `INSERT INTO models (id,name,version,status,classes)
+ VALUES ($1,$2,'1','Available',ARRAY['Person','Hard hat','Safety vest']) ON CONFLICT (id) DO NOTHING`, id, model.Name); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(startup, `INSERT INTO platform_model (model_id) VALUES ($1) ON CONFLICT DO NOTHING`, modelID); err != nil {
+		return err
+	}
+	if err := tx.QueryRow(startup, `SELECT model_id FROM platform_model`).Scan(&modelID); err != nil {
+		return err
+	}
+	if err := updateModelStatus(startup, tx, modelID); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(startup, `INSERT INTO cameras (id,name,zone,model_id,media_path)
@@ -119,7 +139,7 @@ func run() error {
 		return err
 	}
 
-	platform := &app{db: db, imageDir: imageDir}
+	platform := &app{db: db, imageDir: imageDir, models: models}
 	listener, err := net.Listen("tcp", ":9090")
 	if err != nil {
 		return err
@@ -164,12 +184,20 @@ func (a *app) routes() http.Handler {
 			fmt.Fprintf(w, "# TYPE siteguard_cameras_online gauge\nsiteguard_cameras_online %d\n", online)
 		}
 	})
-	r.HandleFunc("GET /api/v1/dashboard", a.dashboard)
-	r.HandleFunc("POST /api/v1/cameras", a.createCamera)
-	r.HandleFunc("PATCH /api/v1/cameras/{id}", a.patchCamera)
-	r.HandleFunc("PATCH /api/v1/incidents/{id}", a.patchIncident)
-	r.HandleFunc("GET /api/v1/incidents/{id}/image", a.image)
-	r.HandleFunc("PUT /api/v1/settings", a.updateSettings)
+	r.HandleFunc("POST /api/v1/login", a.login)
+	r.HandleFunc("GET /api/v1/session", a.signedIn(a.session))
+	r.HandleFunc("DELETE /api/v1/session", a.signedIn(a.logout))
+	r.HandleFunc("GET /api/v1/accounts", a.signedIn(adminOnly("list_accounts", a.listAccounts)))
+	r.HandleFunc("POST /api/v1/accounts", a.signedIn(adminOnly("create_account", a.createAccount)))
+	r.HandleFunc("PUT /api/v1/active-model", a.signedIn(adminOnly("select_model", a.selectModel)))
+	r.HandleFunc("GET /internal/worker/model", a.workerModel)
+	r.HandleFunc("GET /internal/session", a.signedIn(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) }))
+	r.HandleFunc("GET /api/v1/dashboard", a.signedIn(a.dashboard))
+	r.HandleFunc("POST /api/v1/cameras", a.signedIn(a.createCamera))
+	r.HandleFunc("PATCH /api/v1/cameras/{id}", a.signedIn(a.patchCamera))
+	r.HandleFunc("PATCH /api/v1/incidents/{id}", a.signedIn(a.patchIncident))
+	r.HandleFunc("GET /api/v1/incidents/{id}/image", a.signedIn(a.image))
+	r.HandleFunc("PUT /api/v1/settings", a.signedIn(a.updateSettings))
 	return r
 }
 
@@ -221,6 +249,11 @@ func (a *app) dashboard(w http.ResponseWriter, r *http.Request) {
 }
 
 func decode(w http.ResponseWriter, r *http.Request, target any) bool {
+	contentType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if contentType != "application/json" {
+		http.Error(w, "application/json required", 415)
+		return false
+	}
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(target); err != nil || decoder.Decode(new(any)) != io.EOF {
@@ -237,9 +270,13 @@ func valid(value string, max int) bool {
 func (a *app) createCamera(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Name, Zone string
-		ModelID    *string
+		ModelID    json.RawMessage
 	}
 	if !decode(w, r, &body) {
+		return
+	}
+	var model *string
+	if !readCameraModel(w, r, body.ModelID, &model) {
 		return
 	}
 	name, zone := strings.TrimSpace(body.Name), strings.TrimSpace(body.Zone)
@@ -248,7 +285,7 @@ func (a *app) createCamera(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	queryJSON(w, a.db.QueryRow(r.Context(), `INSERT INTO cameras (id,name,zone,model_id)
-  VALUES (gen_random_uuid()::text,$1,$2,$3) RETURNING `+cameraJSON, name, zone, body.ModelID))
+  VALUES (gen_random_uuid()::text,$1,$2,$3) RETURNING `+cameraJSON, name, zone, model))
 }
 
 func (a *app) patchCamera(w http.ResponseWriter, r *http.Request) {
@@ -264,12 +301,11 @@ func (a *app) patchCamera(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var model *string
-	if body.ModelID != nil && json.Unmarshal(body.ModelID, &model) != nil {
-		http.Error(w, "invalid model ID", 400)
+	if !readCameraModel(w, r, body.ModelID, &model) {
 		return
 	}
 	queryJSON(w, a.db.QueryRow(r.Context(), `UPDATE cameras SET status=COALESCE($2,status),
-  model_id=CASE WHEN $3 THEN $4 ELSE model_id END WHERE id=$1 RETURNING `+cameraJSON,
+  model_id=CASE WHEN $3 THEN $4 ELSE model_id END WHERE id=$1 AND (NOT $3 OR media_path IS NULL) RETURNING `+cameraJSON,
 		r.PathValue("id"), body.Status, body.ModelID != nil, model))
 }
 

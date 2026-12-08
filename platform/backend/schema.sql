@@ -8,6 +8,18 @@ CREATE TABLE IF NOT EXISTS cameras (
   status text NOT NULL DEFAULT 'Online' CHECK (status IN ('Online','Offline','Maintenance')),
   model_id text REFERENCES models(id), media_path text, last_seen timestamptz
 );
+CREATE TABLE IF NOT EXISTS platform_accounts (
+  username text PRIMARY KEY, password_hash bytea NOT NULL,
+  role text NOT NULL CHECK (role IN ('Admin', 'User'))
+);
+CREATE TABLE IF NOT EXISTS platform_sessions (
+  token_hash bytea PRIMARY KEY, username text NOT NULL REFERENCES platform_accounts(username) ON DELETE CASCADE,
+  expires_at timestamptz NOT NULL
+);
+CREATE TABLE IF NOT EXISTS platform_model (
+  singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+  model_id text NOT NULL REFERENCES models(id)
+);
 CREATE TABLE IF NOT EXISTS incidents (
   id text PRIMARY KEY, camera_id text NOT NULL REFERENCES cameras(id),
   violation text NOT NULL, severity text NOT NULL CHECK (severity IN ('High','Medium','Low')),

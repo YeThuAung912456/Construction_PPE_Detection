@@ -1,5 +1,6 @@
-"""Verify synthetic Unit IDs through two isolated MediaMTX paths."""
+"""Verify simultaneous synthetic Unit IDs through isolated MediaMTX paths."""
 
+import argparse
 import json
 import subprocess
 import time
@@ -13,7 +14,7 @@ PUBLISH = """
 set -eu
 ffmpeg -loglevel error -f lavfi -i color=size=64x64:rate=2 -frames:v 1 \
   -c:v libx264 -tune zerolatency -g 1 -bsf:v "$1" /tmp/fixture.mp4
-exec ffmpeg -loglevel error -re -stream_loop -1 -i /tmp/fixture.mp4 -t 90 \
+exec ffmpeg -loglevel error -re -stream_loop -1 -i /tmp/fixture.mp4 -t 240 \
   -c:v copy -f rtsp -rtsp_transport tcp "$2"
 """
 
@@ -34,6 +35,9 @@ def read_access_unit(network, url, reader):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--streams", type=int, choices=range(2, 17), default=2, metavar="2–16")
+    args = parser.parse_args()
     network = "siteguard-sei-" + uuid4().hex[:12]
     server = network + "-relay"
     docker("network", "create", "--internal", network)
@@ -42,7 +46,7 @@ def main():
         docker("run", "--rm", "-d", "--network", network, "--name", server, IMAGE)
         containers.append(server)
         time.sleep(2)
-        devices = ("CCTV-000001", "CCTV-000002")
+        devices = tuple(f"CCTV-{index:06}" for index in range(1, args.streams + 1))
         urls = {unit: f"rtsp://{server}:8554/{unit}" for unit in devices}
         for unit, url in urls.items():
             publisher = network + "-" + unit.lower()

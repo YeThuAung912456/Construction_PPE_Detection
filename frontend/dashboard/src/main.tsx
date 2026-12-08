@@ -1,7 +1,9 @@
 import { Activity, Bell, CalendarDays, Camera as CameraIcon, ChevronDown, CircleAlert, FileBarChart2, HardHat, Layers3, LayoutDashboard, Menu, Radio, Settings as SettingsIcon, ShieldCheck, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { siteApi } from './api';
+import { accessApi, SessionExpired, siteApi } from './api';
+import type { Account } from './api';
+import { AccountsPage, PlatformAccess } from './access';
 import { CameraFeed, dateLabel, Dialog } from './components';
 import { CameraPage, IncidentsPage, LivePage, ModelsPage, Overview, ReportsPage, SettingsPage } from './pages';
 import type { Camera, Period, SiteData } from './types';
@@ -15,6 +17,7 @@ const navigation = {
   reports: { label: 'Reports', title: 'Safety reports', icon: FileBarChart2 },
   models: { label: 'Model Management', title: 'Model management', icon: Layers3 },
   settings: { label: 'Settings', title: 'Settings', icon: SettingsIcon },
+  accounts: { label: 'User Accounts', title: 'User accounts', icon: ShieldCheck },
 };
 
 type Page = keyof typeof navigation;
@@ -24,8 +27,10 @@ function currentPage(): Page {
   return routes.find(page => page === route) ?? 'overview';
 }
 
-function App() {
-  const [page, setPage] = useState(currentPage);
+function App({ account, expire }: { account: Account; expire: () => void }) {
+  const [route, setPage] = useState(currentPage);
+  const admin = account.role === 'Admin';
+  const page = route === 'accounts' && !admin ? 'overview' : route;
   const [data, setData] = useState<SiteData>();
   const [period, setPeriod] = useState<Period>(7);
   const [preview, setPreview] = useState<Camera>();
@@ -81,7 +86,8 @@ function App() {
         }
       } catch (error) {
         if (!request.signal.aborted && revision === dataRevision.current) {
-          setLoadError(error instanceof Error ? error.message : 'Could not load site data.');
+          if (error instanceof SessionExpired) expire();
+          else setLoadError(error instanceof Error ? error.message : 'Could not load site data.');
         }
       } finally {
         if (!request.signal.aborted) timer = setTimeout(refresh, 5000);
@@ -89,7 +95,7 @@ function App() {
     }
     void refresh();
     return () => { request.abort(); clearTimeout(timer); };
-  }, [attempt]);
+  }, [attempt, expire]);
 
   useEffect(() => {
     document.title = navigation[page].title + ' | SiteGuard';
@@ -112,7 +118,8 @@ function App() {
       setNotice({ message });
       return true;
     } catch (error) {
-      setNotice({ error: true, message: error instanceof Error ? error.message : 'Could not save your changes.' });
+      if (error instanceof SessionExpired) expire();
+      else setNotice({ error: true, message: error instanceof Error ? error.message : 'Could not save your changes.' });
       return false;
     } finally {
       pending.current = false;
@@ -127,7 +134,7 @@ function App() {
       <div className="site-summary"><span className="site-icon"><Activity size={17} /></span><span><strong>{data?.settings.siteName ?? 'Construction site'}</strong><small>Monitoring workspace</small></span></div>
       <nav aria-label="Main navigation">
         <div className="nav-label">WORKSPACE</div>
-        {routes.map(key => {
+        {routes.filter(key => key !== 'accounts' || admin).map(key => {
           const { icon: Icon, label } = navigation[key];
           return <a key={key} href={'#' + key} onClick={() => { if (page === key && showMenu) closeMenu(); }} aria-current={page === key ? 'page' : undefined}><Icon size={19} />{label}</a>;
         })}
@@ -143,6 +150,7 @@ function App() {
       <div className="header-actions">
         <button className="icon-button notification-button" aria-label={'Notifications, ' + alertCount + ' alerts'} onClick={() => setNotifications(true)}><Bell size={20} />{alertCount > 0 && <i />}</button>
         <button className="profile-button" onClick={() => navigate('settings')} aria-label="Site settings"><span className="avatar"><SettingsIcon size={17} /></span><span className="profile-text">Site settings</span><ChevronDown size={15} /></button>
+        <button className="button" disabled={busy} onClick={() => void mutate(async () => { await accessApi.logout(); expire(); }, site => site, 'Signed out.')}>Sign out</button>
       </div></header>
       <main id="main-content" tabIndex={-1}>
         <div className="page-head"><h1 ref={heading} tabIndex={-1}>{navigation[page].title}</h1>
@@ -154,14 +162,16 @@ function App() {
         {data && <>
           {page === 'overview' && <Overview data={data} navigate={navigate} onOpen={setPreview} period={period} setPeriod={setPeriod} />}
           {page === 'live' && <LivePage cameras={data.cameras} onOpen={setPreview} />}
-          {page === 'cameras' && <CameraPage data={data} busy={busy}
+          {page === 'cameras' && <CameraPage data={data} busy={busy} admin={admin}
             add={fields => mutate(() => siteApi.addCamera(fields), (site, camera) => ({ ...site, cameras: [...site.cameras, camera] }), 'Camera added.')}
             update={(id, fields) => void mutate(() => siteApi.updateCamera(id, fields), (site, camera) => ({ ...site, cameras: site.cameras.map(row => row.id === id ? camera : row) }), 'Camera updated.')} />}
           {page === 'incidents' && <IncidentsPage data={data} busy={busy} update={incident => void mutate(
             () => siteApi.updateIncident(incident.id, incident.status === 'Open' ? 'Resolved' : 'Open'),
             (site, saved) => ({ ...site, incidents: site.incidents.map(row => row.id === saved.id ? saved : row) }), 'Incident updated.')} />}
           {page === 'reports' && <ReportsPage data={data} period={period} setPeriod={setPeriod} />}
-          {page === 'models' && <ModelsPage data={data} />}
+          {page === 'models' && <ModelsPage data={data} busy={busy} select={admin ? modelId => void mutate(
+            () => accessApi.selectModel(modelId), site => site, 'Model selection saved. The worker will validate the model before switching.').then(saved => { if (saved) retry(value => value + 1); }) : undefined} />}
+          {page === 'accounts' && admin && <AccountsPage />}
           {page === 'settings' && <SettingsPage settings={data.settings} busy={busy} save={settings => void mutate(
             () => siteApi.updateSettings(settings), (site, saved) => ({ ...site, settings: saved }), 'Preferences saved.')} />}
         </>}
@@ -176,4 +186,6 @@ function App() {
   </div>;
 }
 
-createRoot(document.getElementById('root')!).render(<App />);
+createRoot(document.getElementById('root')!).render(
+  <PlatformAccess>{(account, expire) => <App account={account} expire={expire} />}</PlatformAccess>,
+);

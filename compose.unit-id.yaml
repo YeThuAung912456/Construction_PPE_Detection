@@ -26,7 +26,7 @@ services:
     restart: unless-stopped
     environment:
       UNIT_ID: ${UNIT_ID:?Set UNIT_ID in .env}
-      UNIT_PUBLISH_PASSWORD: ${UNIT_PUBLISH_PASSWORD:?Set UNIT_PUBLISH_PASSWORD in .env}
+      UNIT_PUBLISH_PASSWORD: ${UNIT_PUBLISH_PASSWORD:-}
     depends_on:
       - unit-ingress
       - mediamtx
