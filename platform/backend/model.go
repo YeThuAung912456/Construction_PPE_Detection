@@ -58,9 +58,11 @@ func (a *app) selectModel(w http.ResponseWriter, r *http.Request) {
 	if _, err = tx.Exec(ctx, `UPDATE platform_model SET model_id=$1 WHERE singleton`, body.ModelID); err == nil {
 		err = updateModelStatus(ctx, tx, body.ModelID)
 	}
-	if err == nil {
-		_, err = tx.Exec(ctx, `UPDATE cameras SET model_id=$1 WHERE id=$2 AND media_path=$3`, body.ModelID,
-			env("BOOTSTRAP_CAMERA_ID", "CAM-01"), env("BOOTSTRAP_MEDIA_PATH", "site"))
+	for camera, path := range a.workerCameras {
+		if err != nil {
+			break
+		}
+		_, err = tx.Exec(ctx, `UPDATE cameras SET model_id=$1 WHERE id=$2 AND media_path=$3`, body.ModelID, camera, path)
 	}
 	if err == nil {
 		err = tx.Commit(ctx)

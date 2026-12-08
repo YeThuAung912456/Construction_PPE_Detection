@@ -24,7 +24,7 @@ GATE_TTL = 15
 INPUT_FORMAT = "video/x-h264,stream-format=byte-stream,alignment=au"
 
 
-def auth_handler(device, verify_publisher, reader_password):
+def auth_handler(devices, verify_publisher, reader_password):
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             try:
@@ -35,9 +35,11 @@ def auth_handler(device, verify_publisher, reader_password):
                 if not isinstance(request, dict):
                     raise ValueError
                 key = request.get("password")
+                device = request.get("path")
                 allowed = (
                     request.get("protocol") == "rtsp"
-                    and request.get("path") == device
+                    and isinstance(device, str)
+                    and device in devices
                     and isinstance(key, str)
                     and (
                         (request.get("action") == "publish" and request.get("user") == device
@@ -63,7 +65,7 @@ def check_pipeline(pipeline, name):
         raise RuntimeError(name + " disconnected")
 
 
-def relay(device, reader_password, stop):
+def relay(device, reader_password, stop, require_sei):
     source = Gst.parse_launch(
         "rtspsrc name=src protocols=tcp latency=200 ! rtph264depay ! "
         f"h264parse config-interval=-1 ! {INPUT_FORMAT} ! "
@@ -87,7 +89,7 @@ def relay(device, reader_password, stop):
             if output is not None:
                 check_pipeline(output, "approved stream")
             now = monotonic()
-            if now - (last_identity if last_identity is not None else started) >= GATE_TTL:
+            if require_sei and now - (last_identity if last_identity is not None else started) >= GATE_TTL:
                 raise RuntimeError("unit ID validation expired")
             if sample is None:
                 if now - last_frame >= 5:
@@ -98,13 +100,14 @@ def relay(device, reader_password, stop):
             size = buffer.get_size()
             if not 0 < size <= MAX_ACCESS_UNIT:
                 raise IdentityError("invalid access-unit size")
-            try:
-                validate_unit_id(buffer.extract_dup(0, size), schema_uuid=SCHEMA_UUID, registered_unit_id=device)
-                last_identity = now
-            except IdentityMissing:
-                pass
+            if require_sei:
+                try:
+                    validate_unit_id(buffer.extract_dup(0, size), schema_uuid=SCHEMA_UUID, registered_unit_id=device)
+                    last_identity = now
+                except IdentityMissing:
+                    pass
             if output is None:
-                if last_identity is None or buffer.has_flags(Gst.BufferFlags.DELTA_UNIT):
+                if (require_sei and last_identity is None) or buffer.has_flags(Gst.BufferFlags.DELTA_UNIT):
                     continue
                 output = Gst.parse_launch(
                     "appsrc name=video is-live=true format=time ! h264parse config-interval=-1 ! "
@@ -114,7 +117,8 @@ def relay(device, reader_password, stop):
                 video.set_property("caps", sample.get_caps())
                 output.get_by_name("publish").set_property("location", f"rtsp://mediamtx:8554/approved_{device}")
                 output.set_state(Gst.State.PLAYING)
-                print(f"{device}: verified, forwarding video")
+                mode = "registry credentials and SEI" if require_sei else "registry credentials"
+                print(f"unit-gate {device}: verified, forwarding video ({mode})")
             if video.get_property("current-level-buffers") >= 90:
                 raise RuntimeError("approved stream cannot keep up")
             copy = buffer.copy_deep()
@@ -134,11 +138,23 @@ def relay(device, reader_password, stop):
             output.set_state(Gst.State.NULL)
 
 
+def run_relay(device, reader_password, stop, require_sei):
+    while not stop.is_set():
+        try:
+            relay(device, reader_password, stop, require_sei)
+        except (IdentityError, RuntimeError) as error:
+            print(f"unit-gate {device}: {error}")
+            stop.wait(2)
+
+
 def main():
-    device = os.environ["UNIT_ID"]
-    if not UNIT_ID.fullmatch(device):
-        raise SystemExit("unit-gate configuration: set a CCTV-000000 Unit ID.")
+    devices = (os.getenv("UNIT_IDS") or os.environ["UNIT_ID"]).split(",")
+    if len(devices) > 16 or len(set(devices)) != len(devices) or not all(UNIT_ID.fullmatch(device) for device in devices):
+        raise SystemExit("unit-gate configuration: set up to 16 distinct CCTV-000000 Unit IDs.")
     registry_url = os.getenv("UNIT_REGISTRY_VERIFY_URL")
+    identity_mode = os.getenv("UNIT_IDENTITY_MODE", "sei")
+    if identity_mode not in ("sei", "registry") or (not registry_url and (identity_mode == "registry" or len(devices) != 1)):
+        raise SystemExit("unit-gate configuration: registry mode and multiple cameras require the Enterprise registry.")
     if registry_url:
         token = os.environ["ENTERPRISE_INGRESS_TOKEN"]
         verify_publisher = registry_verifier(registry_url, token)
@@ -154,18 +170,21 @@ def main():
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())
     Gst.init(None)
-    auth = ThreadingHTTPServer(("", 8081), auth_handler(device, verify_publisher, reader_password))
+    auth = ThreadingHTTPServer(("", 8081), auth_handler(set(devices), verify_publisher, reader_password))
     Thread(target=auth.serve_forever, daemon=True).start()
+    relays = [Thread(target=run_relay, args=(device, reader_password, stop, identity_mode == "sei")) for device in devices]
+    for thread in relays:
+        thread.start()
     try:
-        while not stop.is_set():
-            try:
-                relay(device, reader_password, stop)
-            except (IdentityError, RuntimeError) as error:
-                print(f"{device}: {error}")
-                stop.wait(2)
+        while not stop.wait(1):
+            if not all(thread.is_alive() for thread in relays):
+                raise RuntimeError("unit-gate relay stopped unexpectedly")
     finally:
+        stop.set()
         auth.shutdown()
         auth.server_close()
+        for thread in relays:
+            thread.join()
 
 
 if __name__ == "__main__":

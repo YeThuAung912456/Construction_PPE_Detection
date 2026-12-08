@@ -44,12 +44,14 @@ const settingsJSON = `jsonb_build_object('siteName', site_name, 'timezone', time
 
 var identifier = regexp.MustCompile(`^[A-Za-z0-9_-]{1,100}$`)
 var mediaPath = regexp.MustCompile(`^[A-Za-z0-9_-]{1,80}$`)
+var unitIDPattern = regexp.MustCompile(`^CCTV-[0-9]{6}$`)
 
 type app struct {
 	events.UnimplementedEventIngestServer
-	db       *pgxpool.Pool
-	imageDir string
-	models   map[string]inferenceModel
+	db            *pgxpool.Pool
+	imageDir      string
+	models        map[string]inferenceModel
+	workerCameras map[string]string
 }
 
 func env(key, fallback string) string {
@@ -125,11 +127,27 @@ func run() error {
 	if err := updateModelStatus(startup, tx, modelID); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(startup, `INSERT INTO cameras (id,name,zone,model_id,media_path)
-   VALUES ($1,'Primary site camera','Construction zone',$3,$2)
+	cameras := map[string]string{cameraID: path}
+	if ids := os.Getenv("BOOTSTRAP_UNIT_IDS"); ids != "" {
+		cameras = make(map[string]string)
+		for _, id := range strings.Split(ids, ",") {
+			if !unitIDPattern.MatchString(id) || cameras[id] != "" || len(cameras) == 16 {
+				return errors.New("BOOTSTRAP_UNIT_IDS must contain up to 16 distinct CCTV-000000 IDs")
+			}
+			cameras[id] = "approved_" + id
+		}
+	}
+	for id, stream := range cameras {
+		name := id
+		if len(cameras) == 1 {
+			name = "Primary site camera"
+		}
+		if _, err := tx.Exec(startup, `INSERT INTO cameras (id,name,zone,model_id,media_path)
+   VALUES ($1,$4,'Construction zone',$3,$2)
    ON CONFLICT (id) DO UPDATE SET model_id=EXCLUDED.model_id
-   WHERE cameras.media_path=EXCLUDED.media_path`, cameraID, path, modelID); err != nil {
-		return err
+   WHERE cameras.media_path=EXCLUDED.media_path`, id, stream, modelID, name); err != nil {
+			return err
+		}
 	}
 	if err := tx.Commit(startup); err != nil {
 		return err
@@ -139,7 +157,7 @@ func run() error {
 		return err
 	}
 
-	platform := &app{db: db, imageDir: imageDir, models: models}
+	platform := &app{db: db, imageDir: imageDir, models: models, workerCameras: cameras}
 	listener, err := net.Listen("tcp", ":9090")
 	if err != nil {
 		return err

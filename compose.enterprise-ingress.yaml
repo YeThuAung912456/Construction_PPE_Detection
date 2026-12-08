@@ -1,6 +1,14 @@
 services:
+  backend:
+    environment:
+      BOOTSTRAP_UNIT_IDS: ${UNIT_IDS:-}
+  worker:
+    environment:
+      WORKER_UNIT_IDS: ${UNIT_IDS:-}
   unit-gate:
     environment:
+      UNIT_IDS: ${UNIT_IDS:-}
+      UNIT_IDENTITY_MODE: ${UNIT_IDENTITY_MODE:-registry}
       UNIT_REGISTRY_VERIFY_URL: http://api:8000/internal/publisher/verify
       ENTERPRISE_INGRESS_TOKEN: ${ENTERPRISE_INGRESS_TOKEN:?Set ENTERPRISE_INGRESS_TOKEN in enterprise/.env}
     networks:

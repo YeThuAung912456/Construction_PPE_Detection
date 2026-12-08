@@ -14,13 +14,15 @@ Open [SiteGuard Enterprise](http://127.0.0.1:8180/). Sign in, register a camera 
 
 ## Implementation status
 
-The database and FastAPI are internal to this Compose network. The dashboard publishes on loopback and proxies `/api/v1`. The optional Enterprise ingress overlay connects the existing SiteGuard Unit ID gate to the internal credential endpoint. Publishers must pass the registry credential check and the H.264 SEI check before SiteGuard distributes video.
+The database and FastAPI are internal to this Compose network. The dashboard publishes on loopback and proxies `/api/v1`. The Enterprise ingress overlay authenticates each RTSP publisher using the device's registry-issued Unit ID and password and requires the RTSP path to match. Registry mode accepts standard H.264. If the camera supports embedded Unit ID verification, set `UNIT_IDENTITY_MODE=sei` to require matching H.264 SEI as well.
 
-The overlay uses the existing SiteGuard dashboard and inference worker for live view, events, and snapshots. Enterprise dashboard media and event integration, retention, physical firmware validation, and multi-camera capacity testing remain pending.
+The overlay uses the existing SiteGuard dashboard and inference worker for live view, events, and snapshots. It accepts up to 16 configured Unit IDs. The worker loads one model and shares it across the configured camera inputs. Each input maintains its own stream, tracking state, and incident reporter. Enterprise dashboard media and event integration, retention, and physical firmware validation remain separate work.
 
 ## Enterprise registry with SiteGuard RTSP ingress
 
-Start Enterprise using the Windows command above. Register the camera and use its generated publisher password on the device. Set `UNIT_ID` and `UNIT_PUBLISH_BIND` in the root `.env` using the [Unit ID setup guide](../platform/streaming/README.md#unit-id-camera-setup). Configure the model there as well. The overlay reads the registry service token from `enterprise/.env`. The gate uses registry credentials in this mode.
+Start Enterprise using the Windows command above. Register each camera and use its generated publisher password on the device. Set `UNIT_ID` and `UNIT_PUBLISH_BIND` in the root `.env` and configure the inference model there. For multiple cameras, set `UNIT_IDS` to a comma-separated list such as `CCTV-000001,CCTV-000002`. The overlay reads the registry service token from `enterprise/.env`.
+
+Configure the device to publish H.264 over RTSP/TCP to `rtsp://CCTV-000001:PASSWORD@SITEGUARD_HOST:8554/CCTV-000001`. Use a DNS hostname the camera can resolve if you want to avoid entering the server IP on each camera. SiteGuard uses the registry Unit ID as camera identity, and the camera IP does not need to be entered in the Platform configuration. Stock firmware must support outbound RTSP publishing and configurable credentials and destination. Use a trusted camera network for RTSP; avoid sharing publisher URLs or raw logs that contain credentials.
 
 ```powershell
 python -B -m unittest discover -s platform/streaming -p 'test_*.py'
@@ -32,11 +34,19 @@ docker compose @stack logs --tail 80 unit-ingress unit-gate mediamtx worker back
 docker compose --env-file enterprise/.env -f enterprise/compose.yaml logs --tail 80 api db
 ```
 
-The unit tests cover the registry request contract, invalid credentials, and an unreachable registry. For the deployment check, try an incorrect password, then the generated password with a deliberately mismatched embedded Unit ID. Neither attempt should create an approved HLS stream. Publish again with matching credentials and metadata. Expect the gate to log `verified, forwarding video` and the SiteGuard dashboard on port 8080 to play the stream.
+The unit tests cover the registry request contract, invalid credentials, and an unreachable registry. For the deployment check, try an incorrect password and then a URL path that differs from the publisher username. Both attempts should receive RTSP 401. Publish again with matching credentials and path. Expect the gate to log `verified, forwarding video` and the SiteGuard dashboard on port 8080 to play the stream. For `sei` mode, also check that mismatched embedded metadata prevents forwarding.
 
-On the physical camera, record its model and firmware version and verify it can publish outbound RTSP over TCP with the required H.264 SEI on keyframes. Use a controlled scene with a visible missing helmet or vest. Check Live Monitoring, the resulting PPE incident, and the annotated JPEG for the same camera. Inspect `unit-ingress` and `unit-gate` for authentication and SEI failures, `mediamtx` for approved stream delivery, `worker` for inference, and `backend` for incident ingestion and snapshot storage.
+On the physical camera, record its model and firmware version and verify outbound RTSP over TCP. If using `sei` mode, verify embedded metadata on keyframes. Use a controlled scene with a visible missing helmet or vest. Check Live Monitoring, the resulting PPE incident, and the annotated JPEG for the same camera. Inspect `unit-ingress` and `unit-gate` for authentication or metadata failures, `mediamtx` for approved stream delivery, `worker` for inference, and `backend` for incident ingestion and snapshot storage.
 
-The 16-camera test requires 16 simultaneous approved streams and inference assignments. This overlay configures one Unit ID and one worker. A capacity run requires expanding the deployment first and recording the host, input codec/resolution/bitrate, CPU and memory, observation rates, and stream or event failures during the run.
+Run the full synthetic ingress and inference check from the repository root with Docker Desktop running and `models/finalboss.onnx` present:
+
+```powershell
+python -B -m unittest discover -s platform/worker -p 'test_*.py'
+python -B enterprise/tests/check_direct_ingress.py --streams 16 --duration 30 --build
+python -B enterprise/tests/check_direct_ingress.py --streams 1 --scene --build
+```
+
+The check creates isolated Enterprise and SiteGuard projects, registers 16 test cameras, expects RTSP 401 for wrong passwords and paths, and publishes 16 simultaneous H.264 test streams at 640×360 and 10 FPS. Expect every Unit ID to produce fresh inference observations during the verification window. The `--scene` run publishes a cropped construction test image for the first camera and checks its HLS playlist and PPE incident JPEG. The script reports observations per camera and a Docker CPU/memory snapshot. It stops its services and retains the logs. Use the printed project names with `docker logs <project>-unit-gate-1`, `docker logs <project>-worker-1`, or `docker logs <registry-project>-api-1`. Repeat with site camera streams and the intended operating load before claiming field capacity.
 
 ### Repeatable pilot checks
 

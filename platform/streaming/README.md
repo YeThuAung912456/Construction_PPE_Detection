@@ -2,6 +2,8 @@
 
 ## Unit ID camera setup
 
+Enterprise registry mode supports direct RTSP publishing with a Unit ID and password and accepts standard H.264. For setup, see [Enterprise ingress](../../enterprise/README.md#enterprise-registry-with-siteguard-rtsp-ingress). The instructions below describe the single-camera SEI configuration.
+
 ဒီ mode မှာ camera က SiteGuard ဆီ RTSP publish လုပ်ပါတယ်။ Camera IP ကို SiteGuard ရဲ့ `CAMERA_SOURCE` မှာ ထည့်စရာ မလိုပါဘူး။ Deployment တစ်ခုမှာ Unit ID တစ်ခုကို သတ်မှတ်ထားပါတယ်။
 
 1. Root `.env` မှာ `UNIT_ID=CCTV-000001`၊ `UNIT_PUBLISH_BIND` အတွက် **SiteGuard run ထားတဲ့ PC ရဲ့ ယုံကြည်ရတဲ့ LAN interface IP** နဲ့ `UNIT_PUBLISH_PASSWORD` အတွက် အနည်းဆုံး 16 characters ပါတဲ့ သီးသန့် password ထည့်ပါ။ `UNIT_PUBLISH_PORT` မထည့်ရင် `8554` သုံးပါတယ်။

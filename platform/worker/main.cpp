@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <csignal>
@@ -15,9 +16,13 @@
 #include <deque>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <random>
+#include <regex>
+#include <sstream>
 #include <stdexcept>
 #include <string>
+#include <syncstream>
 #include <thread>
 #include <vector>
 #include "incident.grpc.pb.h"
@@ -25,7 +30,8 @@
 using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
 namespace events = siteguard::v1;
-volatile std::sig_atomic_t stopping = 0;
+std::atomic<bool> stopping{false};
+static_assert(std::atomic<bool>::is_always_lock_free);
 
 std::string setting(const char* key, const char* fallback) {
     const auto* value = std::getenv(key);
@@ -330,7 +336,8 @@ public:
     }
 };
 
-void process(Detector& detector, Reporter& reporter, const std::string& stream, std::chrono::milliseconds interval) {
+void process(Detector& detector, std::mutex& inference, Reporter& reporter,
+             const std::string& stream, std::chrono::milliseconds interval) {
     Pipeline pipeline;
     open(pipeline, stream);
     std::vector<Track> tracks;
@@ -341,7 +348,12 @@ void process(Detector& detector, Reporter& reporter, const std::string& stream, 
         const auto now = Clock::now();
         if (now < next) continue;
         next = now + interval;
-        const auto detections = detector.detect(frame);
+        std::vector<Detection> detections;
+        {
+            const std::lock_guard lock(inference);
+            if (stopping) return;
+            detections = detector.detect(frame);
+        }
         std::erase_if(tracks, [now, interval](const Track& track) { return now - track.seen > std::max(2500ms, interval * 3); });
         for (auto& track : tracks) track.matched = false;
         uint32_t workers = 0, compliant = 0;
@@ -385,12 +397,54 @@ void process(Detector& detector, Reporter& reporter, const std::string& stream, 
     }
 }
 
+struct CameraInput {
+    std::string id, stream;
+};
+
+std::vector<CameraInput> cameraInputs() {
+    const auto units = setting("WORKER_UNIT_IDS", "");
+    if (units.empty())
+        return {{setting("CAMERA_ID", "CAM-01"), setting("STREAM_URL", "rtsp://mediamtx:8554/site")}};
+    static const std::regex unitID("CCTV-[0-9]{6}");
+    std::vector<CameraInput> cameras;
+    std::istringstream list(units);
+    for (std::string id; std::getline(list, id, ',');) {
+        if (!std::regex_match(id, unitID) || cameras.size() == 16 ||
+            std::any_of(cameras.begin(), cameras.end(), [&](const auto& camera) { return camera.id == id; }))
+            throw std::runtime_error("WORKER_UNIT_IDS must contain up to 16 distinct CCTV-000000 IDs");
+        cameras.push_back({id, "rtsp://mediamtx:8554/approved_" + id});
+    }
+    if (units.back() == ',') throw std::runtime_error("WORKER_UNIT_IDS ends with an empty ID");
+    return cameras;
+}
+
+void runCamera(const CameraInput& camera, Detector& detector, std::mutex& inference,
+               std::chrono::milliseconds interval, std::atomic<bool>& failed) {
+    try {
+        Reporter reporter(setting("INGEST_ADDRESS", "backend:9090"), camera.id);
+        std::osyncstream(std::cout) << "worker " << camera.id << ": inference input started" << std::endl;
+        while (!stopping) {
+            try { process(detector, inference, reporter, camera.stream, interval); }
+            catch (const Ort::Exception&) { throw; }
+            catch (const std::exception& error) {
+                std::osyncstream(std::cerr) << "worker " << camera.id << ": " << error.what() << '\n';
+                for (int attempt = 0; attempt < 20 && !stopping; ++attempt) std::this_thread::sleep_for(100ms);
+            }
+        }
+    } catch (const std::exception& error) {
+        std::osyncstream(std::cerr) << "worker " << camera.id << " stopped: " << error.what() << '\n';
+        failed = true;
+        stopping = true;
+    }
+}
+
 int main(int argc, char** argv) {
     std::signal(SIGINT, [](int) { stopping = 1; });
     std::signal(SIGTERM, [](int) { stopping = 1; });
     gst_init(nullptr, nullptr);
     try {
-        const auto stream = setting("STREAM_URL", "rtsp://mediamtx:8554/site");
+        const auto cameras = cameraInputs();
+        if (cameras.size() > 1) cv::setNumThreads(1);
         const auto interval = std::chrono::milliseconds(std::stoi(setting("FRAME_INTERVAL_MS", "500")));
         if (interval < 100ms || interval > 5s) throw std::runtime_error("FRAME_INTERVAL_MS must be 100–5000");
         Detector detector(setting("MODEL_PATH", "/models/ppe.onnx"), setting("MODEL_FORMAT", "yolox"),
@@ -401,15 +455,20 @@ int main(int argc, char** argv) {
             std::cout << "Model inference passed (" << detections.size() << " detections on a blank frame)\n";
             return EXIT_SUCCESS;
         }
-        Reporter reporter(setting("INGEST_ADDRESS", "backend:9090"), setting("CAMERA_ID", "CAM-01"));
-        while (!stopping) {
-            try { process(detector, reporter, stream, interval); }
-            catch (const Ort::Exception&) { throw; }
-            catch (const std::exception& error) {
-                std::cerr << error.what() << '\n';
-                for (int attempt = 0; attempt < 20 && !stopping; ++attempt) std::this_thread::sleep_for(100ms);
+        std::atomic<bool> failed{false};
+        std::mutex inference;
+        {
+            std::vector<std::jthread> workers;
+            try {
+                for (const auto& camera : cameras) {
+                    workers.emplace_back([&, camera] { runCamera(camera, detector, inference, interval, failed); });
+                }
+            } catch (...) {
+                stopping = true;
+                throw;
             }
         }
+        if (failed) return EXIT_FAILURE;
     } catch (const std::exception& error) {
         std::cerr << "worker stopped: " << error.what() << '\n';
         return EXIT_FAILURE;
