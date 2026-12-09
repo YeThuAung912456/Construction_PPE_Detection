@@ -8,7 +8,7 @@ const client = createClient<paths>({
   credentials: 'same-origin',
 });
 
-export type Account = { username: string; role: 'Admin' | 'User' };
+export type Account = { username: string; role: 'Owner' | 'Admin' | 'User' };
 export class SessionExpired extends Error {}
 
 async function accountRequest<T>(path: string, method = 'GET', body?: object): Promise<T> {

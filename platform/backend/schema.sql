@@ -10,8 +10,20 @@ CREATE TABLE IF NOT EXISTS cameras (
 );
 CREATE TABLE IF NOT EXISTS platform_accounts (
   username text PRIMARY KEY, password_hash bytea NOT NULL,
-  role text NOT NULL CHECK (role IN ('Admin', 'User'))
+  role text NOT NULL CHECK (role IN ('Owner', 'Admin', 'User'))
 );
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conrelid = 'platform_accounts'::regclass AND conname = 'platform_accounts_role_check'
+      AND position('Owner' IN pg_get_constraintdef(oid)) > 0
+  ) THEN
+    ALTER TABLE platform_accounts DROP CONSTRAINT IF EXISTS platform_accounts_role_check;
+    ALTER TABLE platform_accounts ADD CONSTRAINT platform_accounts_role_check CHECK (role IN ('Owner', 'Admin', 'User'));
+  END IF;
+END $$;
+CREATE UNIQUE INDEX IF NOT EXISTS platform_single_owner ON platform_accounts (role) WHERE role = 'Owner';
 CREATE TABLE IF NOT EXISTS platform_sessions (
   token_hash bytea PRIMARY KEY, username text NOT NULL REFERENCES platform_accounts(username) ON DELETE CASCADE,
   expires_at timestamptz NOT NULL

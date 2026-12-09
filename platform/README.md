@@ -51,7 +51,7 @@ docker compose --profile inference ps
 
 ပထမ build မှာ images နဲ့ dependencies download လုပ်တာကြောင့် အချိန်ယူနိုင်ပါတယ်။ Services တက်လာရင် [SiteGuard Dashboard](http://127.0.0.1:8080/) ဖွင့်ပါ။ ပုံမှန်အသုံးပြုချိန် React frontend ကို Docker ကပဲ serve လုပ်ပေးပါတယ်။
 
-- [Live Monitoring](http://127.0.0.1:8080/#live) မှာ **Primary site camera → Play** နှိပ်ပြီး video ရွေ့နေတာ စစ်ပါ။
+- [Live view](http://127.0.0.1:8080/#live) မှာ camera စာရင်းကနေ **Primary site camera** ကို ရွေးပြီး **Play** နှိပ်ပါ။
 - [PPE Incidents](http://127.0.0.1:8080/#incidents) မှာ တကယ့် footage ကနေ ဖြစ်လာတဲ့ incident အချိန်၊ အမျိုးအစားနဲ့ **View snapshot** ကို စစ်ပါ။ Incident မရှိရင် list က အလွတ်ဖြစ်နိုင်ပါတယ်။
 
 ### ၄။ ပြဿနာရှာပါ
@@ -78,7 +78,7 @@ SiteGuard က CCTV ကြည့်တာ၊ PPE ဖြစ်စဉ် စစ်�
 ### CCTV ကြည့်ပြီး incident စစ်ဆေးခြင်း
 
 1. **Overview** မှာ ယနေ့ PPE compliance၊ violations နဲ့ active camera အရေအတွက်ကို စစ်ပါ။ **Worker observations** က frame တွေထဲမှာ စစ်ဆေးတွေ့ရှိတဲ့ အကြိမ်ရေဖြစ်ပြီး လူတစ်ယောက်ကို ထပ်ရေတွက်နိုင်ပါတယ်။ Compliance မှာ `—` ပြရင် တွက်ချက်ဖို့ လုံလောက်တဲ့ observation မရှိသေးပါဘူး။
-2. **Live Monitoring** မှာ သက်ဆိုင်ရာ camera ရဲ့ **Play** ကို နှိပ်ပါ။ Camera card ပေါ်က ချဲ့ကြည့်ရန် ခလုတ်နဲ့ ပိုကြီးတဲ့မြင်ကွင်း ဖွင့်နိုင်ပါတယ်။ **Stream unavailable** ပေါ်လာရင် **Retry stream** နှိပ်ပါ။ Video ပေါ်ပြီး **Offline** ပြနေသေးရင် worker က observation မပို့နိုင်တာ ဖြစ်နိုင်ပါတယ်။
+2. **Live view** မှာ စာရင်းကနေ camera ရွေးပြီး **Play** နှိပ်ပါ။ Camera ပုံပေါ်က ချဲ့ကြည့်ရန် ခလုတ်နဲ့ ပိုကြီးတဲ့မြင်ကွင်း ဖွင့်နိုင်ပါတယ်။ **Stream unavailable** ပေါ်လာရင် **Retry stream** နှိပ်ပါ။ Video ပေါ်ပြီး **Offline** ပြနေသေးရင် worker က observation မပို့နိုင်တာ ဖြစ်နိုင်ပါတယ်။
 3. **PPE Incidents** မှာ **Open** ကို ရွေးပါ။ **Search incidents** နဲ့ camera အမည်၊ incident ID သို့မဟုတ် ဖြစ်စဉ်အမျိုးအစား ရှာနိုင်ပါတယ်။ **View snapshot** မှာ camera၊ အချိန်နဲ့ severity ကို ပုံနဲ့အတူ ကြည့်ပါ။ Worker အသစ်နဲ့ ဖမ်းယူတဲ့ snapshot တွေမှာ PPE မပြည့်စုံတဲ့ လူကို အနီရောင်၊ တွေ့တဲ့ PPE ကို စိမ်းပြာရောင် box နဲ့ အမှတ်အသားပြထားပါတယ်။
 4. ဖြစ်စဉ်ကို စစ်ဆေးပြီး လိုအပ်တာ ဆောင်ရွက်ပြီးရင် **Resolve** နှိပ်ပါ။ ပြန်စစ်ရန် လိုလာရင် **Resolved** filter ကနေ အဲဒီ record ကို ရှာပြီး **Reopen** နှိပ်ပါ။
 
@@ -90,11 +90,25 @@ SiteGuard က CCTV ကြည့်တာ၊ PPE ဖြစ်စဉ် စစ်�
 
 | စာမျက်နှာ | အသုံးပြုပုံ |
 | --- | --- |
-| **Camera Management** | Camera inventory၊ zone၊ status နဲ့ assigned model ကို ကြည့်ပါ။ **Add camera** က inventory record ထည့်တာဖြစ်ပြီး live stream ချိတ်ဖို့ deployment configuration လိုပါတယ်။ လက်ရှိ primary camera ရဲ့ RTSP URL ကို root `.env` ထဲက `CAMERA_SOURCE` မှာ သတ်မှတ်ပါတယ်။ |
-| **Model Management** | Model အမည်၊ version၊ PPE classes နဲ့ assigned camera အရေအတွက်ကို ကြည့်ပါ။ Admin က **Select model** နဲ့ အသုံးပြုမယ့် model ကို ရွေးနိုင်ပါတယ်။ Root `.env` ထဲက `MODEL_FORMAT` နဲ့ `MODEL_PATH` က deployment ရဲ့ initial model နဲ့ custom artifact path သတ်မှတ်ဖို့ ဖြစ်ပါတယ်။ |
+| **Cameras** | Camera inventory၊ zone၊ status နဲ့ assigned model ကို ကြည့်ပါ။ **Add camera** က inventory record ထည့်တာဖြစ်ပြီး live stream ချိတ်ဖို့ deployment configuration လိုပါတယ်။ လက်ရှိ primary camera ရဲ့ RTSP URL ကို root `.env` ထဲက `CAMERA_SOURCE` မှာ သတ်မှတ်ပါတယ်။ |
+| **AI models** | Model အမည်၊ version၊ PPE classes နဲ့ assigned camera အရေအတွက်ကို ကြည့်ပါ။ Admin က **Select model** နဲ့ အသုံးပြုမယ့် model ကို ရွေးနိုင်ပါတယ်။ Root `.env` ထဲက `MODEL_FORMAT` နဲ့ `MODEL_PATH` က deployment ရဲ့ initial model နဲ့ custom artifact path သတ်မှတ်ဖို့ ဖြစ်ပါတယ်။ |
 | **Settings** | Site name နဲ့ display time zone ကို ပြင်ပါ။ မြန်မာအချိန်အတွက် **Asia/Yangon** ရွေးပါ။ **In-app PPE incident alerts** နဲ့ **Camera offline alerts** ကို လိုသလို ရွေးပြီး **Save preferences** နှိပ်ပါ။ Alerts ကို အပေါ်ဘက် ခေါင်းလောင်းပုံမှာ ကြည့်ပါ။ |
 
 **Retry connection** ပေါ်လာရင် backend ချိတ်ဆက်မှု ပြန်စမ်းနိုင်ပါတယ်။ Dashboard သို့မဟုတ် camera ပြဿနာ ဆက်ရှိရင် [Windows startup guide ရဲ့ ပြဿနာရှာရန် အဆင့်](#windows-startup-guide) ကို ကြည့်ပါ။
+
+## Dashboard verification
+
+With Docker and the current Platform stack running, use the same Compose files and environment files as the active deployment. For the direct LAN RTMP setup:
+
+```powershell
+$lan = @('--env-file', '.env', '--env-file', 'enterprise/.env', '-f', 'compose.yaml', '-f', 'compose.unit-id.yaml', '-f', 'compose.enterprise-ingress.yaml', '-f', 'compose.lan-rtmp-ingress.yaml', '--profile', 'inference')
+docker compose @lan up --build -d --no-deps frontend
+docker compose @lan logs --tail 80 frontend backend mediamtx
+```
+
+Sign in at the configured dashboard address without a URL hash. Expect **Live view** with a searchable camera list and one selected feed. Search by camera ID, clear the search, and select a camera. Verify that only the selected feed is shown, and press **Play** when a publisher is connected. Use the **Camera grid** button to show all matching cameras, then select a camera to return to one feed. Open **Incidents** and **Reports** to verify the existing views. At a narrow browser width, open the navigation menu and select a page. Verify that an Owner can open **Accounts** and that a User cannot.
+
+Use the browser Network tab for dashboard API or HLS errors. Check `frontend` for proxy failures, `backend` for sign-in or dashboard errors, and `mediamtx` for unavailable HLS streams.
 
 ## Run on Ubuntu
 
@@ -102,11 +116,11 @@ Use Docker Engine with the Compose plugin, or replace `docker compose` with `pod
 
 1. Copy `.env.example` to `.env` and fill in `POSTGRES_PASSWORD` locally. Use `CAMERA_SOURCE` for the camera's RTSP source. Leave it as `publisher` to publish a test clip to MediaMTX locally.
 2. Start the platform with `docker compose up --build -d`.
-3. Open `http://127.0.0.1:8080`. The MediaMTX stream is available under Live Monitoring once an HLS-compatible source connects.
+3. Open `http://127.0.0.1:8080`. The MediaMTX stream is available under Live view once an HLS-compatible source connects.
 4. Place a compatible trained artifact at `models/ppe.onnx` and start inference with `docker compose --profile inference up --build -d`.
 5. Review `docker compose logs -f worker backend mediamtx` and open **PPE Incidents** to inspect event snapshots.
 
-For a new deployment that starts with the exported `models/finalboss.onnx` checkpoint, set the following in the root `.env` before starting the inference profile. For an existing deployment, sign in as Admin and select the model from **Model Management**.
+For a new deployment that starts with the exported `models/finalboss.onnx` checkpoint, set the following in the root `.env` before starting the inference profile. For an existing deployment, sign in as Admin and select the model from **AI models**.
 
 ```dotenv
 MODEL_FORMAT=yolo11

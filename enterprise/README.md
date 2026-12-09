@@ -36,7 +36,78 @@ docker compose --env-file enterprise/.env -f enterprise/compose.yaml logs --tail
 
 The unit tests cover the registry request contract, invalid credentials, and an unreachable registry. For the deployment check, try an incorrect password and then a URL path that differs from the publisher username. Both attempts should receive RTSP 401. Publish again with matching credentials and path. Expect the gate to log `verified, forwarding video` and the SiteGuard dashboard on port 8080 to play the stream. For `sei` mode, also check that mismatched embedded metadata prevents forwarding.
 
-On the physical camera, record its model and firmware version and verify outbound RTSP over TCP. If using `sei` mode, verify embedded metadata on keyframes. Use a controlled scene with a visible missing helmet or vest. Check Live Monitoring, the resulting PPE incident, and the annotated JPEG for the same camera. Inspect `unit-ingress` and `unit-gate` for authentication or metadata failures, `mediamtx` for approved stream delivery, `worker` for inference, and `backend` for incident ingestion and snapshot storage.
+## Direct cable or trusted LAN with RTMP
+
+For an isolated camera-to-PC connection, use the PC's camera-facing IPv4 address for `UNIT_PUBLISH_BIND`. On Windows, run `Find-NetRoute -RemoteIPAddress <camera-ip>` to identify it. The dashboard's Wi-Fi address can differ from the Ethernet address that the camera can reach. Register the camera Unit ID in Enterprise before setting its destination.
+
+```powershell
+$lan = @('--env-file', '.env', '--env-file', 'enterprise/.env', '-f', 'compose.yaml', '-f', 'compose.unit-id.yaml', '-f', 'compose.enterprise-ingress.yaml', '-f', 'compose.lan-rtmp-ingress.yaml', '--profile', 'inference')
+docker compose @lan config --quiet
+docker compose @lan up --build -d
+docker compose @lan port unit-ingress 1935
+docker compose @lan logs --tail 80 unit-ingress unit-gate mediamtx worker backend frontend
+```
+
+In the Dahua RTMP settings, select **Enable** and **Custom**, use an H.264 stream, and set the full destination:
+
+```text
+rtmp://<camera-facing-pc-ip>:1935/CCTV-000001?user=CCTV-000001&pass=<publisher-password>
+```
+
+Expect the ingress port to show the camera-facing PC IP and the gate log to say `verified, forwarding video` for the Unit ID after the device connects. If there is no connection in the ingress log, check the cable, addressing, and the PC's TCP 1935 firewall rule. Scope any inbound rule to the camera IP and the camera-facing interface. Use plain RTMP on the isolated link or trusted LAN. Use the WAN overlay below for Internet traffic.
+
+To verify the LAN overlay independently, use Docker Desktop and `models/finalboss.onnx` and run:
+
+```powershell
+python -B -m unittest discover -s platform/streaming -p 'test_*.py'
+python -B enterprise/tests/check_direct_ingress.py --streams 1 --duration 10 --scene --transport rtmp --build
+```
+
+Expect only a TCP 1935 host mapping, rejections for an invalid password and path, and successful HLS and PPE JPEG delivery for the authenticated publisher.
+
+## Site to Office over encrypted ingress
+
+Use this overlay for an Internet-reachable Office host and a camera or recorder that can **publish** H.264 outbound over RTSPS or RTMPS. Configure a public DNS hostname for the Office ingress, a certificate chain trusted by the device and valid for that hostname, and a firewall/NAT route to the selected Office TCP port. The device uses its assigned Unit ID and publisher credential. SiteGuard does not require the camera's IP in the registry. Use a separate Unit ID and credential for each recorder channel. Verify outbound publishing and the exact URL scheme on the physical device before deployment.
+
+Set `UNIT_TLS_CERT` and `UNIT_TLS_KEY` in the root `.env` to absolute paths for the PEM certificate chain and private key. Keep both outside the repository. Start Enterprise first. From the repository root, start SiteGuard with the WAN overlay:
+
+```powershell
+$wan = @('--env-file', '.env', '--env-file', 'enterprise/.env', '-f', 'compose.yaml', '-f', 'compose.unit-id.yaml', '-f', 'compose.enterprise-ingress.yaml', '-f', 'compose.wan-ingress.yaml', '--profile', 'inference')
+docker compose @wan config --quiet
+docker compose @wan up --build -d
+docker compose @wan ps unit-ingress
+docker compose @wan logs --tail 80 unit-ingress unit-gate mediamtx worker backend frontend
+```
+
+Choose the destination format supported by the device:
+
+```text
+rtsps://CCTV-000001:PUBLISHER_PASSWORD@video.example.com:8322/CCTV-000001
+rtmps://video.example.com:1936/CCTV-000001?user=CCTV-000001&pass=PUBLISHER_PASSWORD
+```
+
+The WAN overlay publishes TCP 8322 and 1936 by default. Forward only the port needed by the device. Plain RTSP 8554 stays inside the Compose network for the relay, and the dashboard and registry are separate from the camera ingress. Keep the Office dashboard private or serve it separately through HTTPS. Check `unit-ingress` for listener/certificate errors and publisher rejections, `unit-gate` for relay or registry errors, `mediamtx` and `frontend` for live media, and `worker` and `backend` for inference and snapshots. Publisher URLs contain credentials. Avoid pasting them into shared logs.
+
+### Repeatable encrypted pilot
+
+With Docker, Python, OpenSSL, and `models/finalboss.onnx` available, generate a disposable test certificate and run the isolated test from the repository root:
+
+```powershell
+$tls = Join-Path ([IO.Path]::GetTempPath()) ('siteguard-tls-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory $tls | Out-Null
+$cert = Join-Path $tls 'server.crt'
+$key = Join-Path $tls 'server.key'
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=unit-ingress' -addext 'subjectAltName=DNS:unit-ingress' -keyout $key -out $cert
+python -B -m unittest discover -s platform/streaming -p 'test_*.py'
+python -B enterprise/tests/check_direct_ingress.py --streams 1 --duration 10 --scene --transport rtmps --tls-cert $cert --tls-key $key --build
+python -B enterprise/tests/check_direct_ingress.py --streams 16 --duration 30 --transport rtsps --tls-cert $cert --tls-key $key --build
+```
+
+Expect a verified TLS handshake, only the two encrypted host mappings, rejection of the wrong publisher password and path, and fresh inference observations. The test encodes each fixture once and replays it without transcoding so local encoders do not dominate the capacity measurement. The scene check also expects an authenticated HLS media segment and a complete PPE JPEG. Use the printed project names with `docker logs <platform-project>-unit-ingress-1`, `docker logs <platform-project>-unit-gate-1`, and `docker logs <platform-project>-worker-1` if a stage fails. The fixture checks the software path. Repeat with a reachable Site camera or recorder and the production certificate to verify real device compatibility.
+
+## Physical and capacity verification
+
+On the physical camera, record its model and firmware version and verify outbound RTSP over TCP. If using `sei` mode, verify embedded metadata on keyframes. Use a controlled scene with a visible missing helmet or vest. Check Live view, the resulting PPE incident, and the annotated JPEG for the same camera. Inspect `unit-ingress` and `unit-gate` for authentication or metadata failures, `mediamtx` for approved stream delivery, `worker` for inference, and `backend` for incident ingestion and snapshot storage.
 
 Run the full synthetic ingress and inference check from the repository root with Docker Desktop running and `models/finalboss.onnx` present:
 
@@ -47,6 +118,10 @@ python -B enterprise/tests/check_direct_ingress.py --streams 1 --scene --build
 ```
 
 The check creates isolated Enterprise and SiteGuard projects, registers 16 test cameras, expects RTSP 401 for wrong passwords and paths, and publishes 16 simultaneous H.264 test streams at 640×360 and 10 FPS. Expect every Unit ID to produce fresh inference observations during the verification window. The `--scene` run publishes a cropped construction test image for the first camera and checks its HLS playlist and PPE incident JPEG. The script reports observations per camera and a Docker CPU/memory snapshot. It stops its services and retains the logs. Use the printed project names with `docker logs <project>-unit-gate-1`, `docker logs <project>-worker-1`, or `docker logs <registry-project>-api-1`. Repeat with site camera streams and the intended operating load before claiming field capacity.
+
+The worker defaults to two ONNX inference threads. In multi-camera mode, each decoder uses one thread where the decoder exposes a thread limit, and the pipeline drops frames before converting and resizing to match the configured sampling rate. Tune `INFERENCE_THREADS` and `FRAME_INTERVAL_MS` for the production host. During the field test, record input resolution, bitrate, throughput by camera, end-to-end latency, reconnects, and peak CPU and memory over the intended operating period.
+
+The Windows Docker pilot verified RTMPS with one authenticated H.264 publisher, a playable HLS segment, and an annotated PPE JPEG. In the 16-publisher RTSPS run, TLS and credential rejection passed and all publishers started. The worker hit model preflight timeouts during startup, then the run timed out before all camera IDs produced recent observations. The 16-camera inference acceptance check is still open. Verify the physical device and repeat the capacity check on the Office deployment host.
 
 ### Repeatable pilot checks
 
@@ -65,7 +140,7 @@ python -B platform/backend/check_camera.py CCTV-000001 --url http://127.0.0.1:80
 docker compose @stack logs --tail 80 unit-ingress unit-gate mediamtx worker backend frontend
 ```
 
-Enter a Platform password and wait for the HLS confirmation before showing the controlled PPE test scene. Expect a fresh incident for that camera and a JPEG response. Confirm moving video in **Live Monitoring** and visible boxes in **View snapshot**. Use the failing stage printed by the script to select component logs. For the physical firmware check, record the camera model and firmware version as well as whether the hardware can publish RTSP and attach Unit ID SEI without an external encoder.
+Enter a Platform password and wait for the HLS confirmation before showing the controlled PPE test scene. Expect a fresh incident for that camera and a JPEG response. Confirm moving video in **Live view** and visible boxes in **View snapshot**. Use the failing stage printed by the script to select component logs. For the physical firmware check, record the camera model and firmware version as well as whether the hardware can publish RTSP and attach Unit ID SEI without an external encoder.
 
 To exercise the SiteGuard video and inference path without the physical camera, start an isolated project with a Platform admin password in `.env` and `models/finalboss.onnx` present:
 

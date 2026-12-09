@@ -6,9 +6,12 @@ import json
 import os
 from pathlib import Path
 from secrets import token_hex
+import socket
+import ssl
 import subprocess
 import time
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode, urljoin
 from urllib.request import HTTPCookieProcessor, Request, build_opener
 
 from check_registry import request, wait_for_health
@@ -37,9 +40,16 @@ def main():
     parser.add_argument("--duration", type=int, default=30, help="seconds of simultaneous inference to verify")
     parser.add_argument("--build", action="store_true", help="build images before starting the test")
     parser.add_argument("--scene", action="store_true", help="verify HLS and a PPE snapshot from the first feed")
+    parser.add_argument("--transport", choices=("rtsp", "rtmp", "rtsps", "rtmps"), default="rtsp")
+    parser.add_argument("--tls-cert", type=Path)
+    parser.add_argument("--tls-key", type=Path)
     args = parser.parse_args()
     if args.duration < 10:
         parser.error("--duration must be at least 10 seconds")
+    tls_enabled = args.transport in ("rtsps", "rtmps")
+    uses_rtmp = args.transport in ("rtmp", "rtmps")
+    if tls_enabled and not all(path and path.is_file() for path in (args.tls_cert, args.tls_key)):
+        parser.error("encrypted tests require --tls-cert and --tls-key; use a test certificate for DNS:unit-ingress")
     unit_ids = [f"CCTV-{index:06}" for index in range(1, args.streams + 1)]
     suffix = token_hex(4)
     registry_project = f"registry-direct-{suffix}"
@@ -54,7 +64,17 @@ def main():
                DASHBOARD_BIND="127.0.0.1", DASHBOARD_PORT="0", UNIT_PUBLISH_BIND="127.0.0.1",
                UNIT_PUBLISH_PORT="0", UNIT_ID=unit_ids[0], UNIT_IDS=",".join(unit_ids),
                UNIT_IDENTITY_MODE="registry", MODEL_FORMAT="yolo11", MODEL_PATH="/models/finalboss.onnx")
+    port = {"rtsp": 8554, "rtmp": 1935, "rtsps": 8322, "rtmps": 1936}[args.transport]
+    if tls_enabled:
+        platform[-2:-2] = ["-f", "compose.wan-ingress.yaml"]
+        env.update(UNIT_TLS_CERT=str(args.tls_cert.resolve()), UNIT_TLS_KEY=str(args.tls_key.resolve()),
+                   UNIT_RTSPS_PORT="0", UNIT_RTMPS_PORT="0")
+    elif uses_rtmp:
+        platform[-2:-2] = ["-f", "compose.lan-rtmp-ingress.yaml"]
+        env["UNIT_RTMP_PORT"] = "0"
     publishers = []
+    fixture_volume = f"{platform_project}-fixtures"
+    fixture_ready = False
 
     def compose(command, *args, timeout=120):
         return run(command + list(args), f"{command[3]} {' '.join(args[:2])}", env, timeout)
@@ -62,22 +82,34 @@ def main():
     def db(sql):
         return compose(platform, "exec", "-T", "postgres", "psql", "-U", "siteguard", "-d", "siteguard", "-Atc", sql)
 
+    def encode_fixtures():
+        mount = ["--mount", f"type=volume,source={fixture_volume},target=/fixtures"]
+        ffmpeg = ["--entrypoint", "ffmpeg", IMAGE, "-loglevel", "error", "-filter_threads", "1"]
+        encoder = ["-frames:v", "20", "-c:v", "libx264", "-threads", "1", "-tune", "zerolatency",
+                   "-g", "10", "-pix_fmt", "yuv420p"]
+        run(["docker", "run", "--rm", *mount, *ffmpeg, "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=10",
+             *encoder, "/fixtures/test.mp4"], "fixture encode")
+        if args.scene:
+            fixture = ROOT / "frontend/dashboard/public/feed/north-gate.jpg"
+            run(["docker", "run", "--rm", *mount, "--mount", f"type=bind,source={fixture},target=/scene.jpg,readonly",
+                 *ffmpeg, "-loop", "1", "-framerate", "10", "-i", "/scene.jpg", "-vf",
+                 "crop=490:194:150:470,scale=980:388", *encoder, "/fixtures/scene.mp4"], "PPE scene encode")
+
     def publish(name, unit, password, duration, detached=False, path=None):
         command = ["docker", "run", "--rm"]
         if detached:
             command.append("-d")
-        command += ["--name", name, "--network", f"{platform_project}_default"]
-        if args.scene and detached and unit == unit_ids[0]:
-            fixture = ROOT / "frontend/dashboard/public/feed/north-gate.jpg"
-            command += ["--mount", f"type=bind,source={fixture},target=/scene.jpg,readonly"]
-            input_args = ["-loop", "1", "-framerate", "10", "-i", "/scene.jpg",
-                          "-vf", "crop=490:194:150:470,scale=980:388,format=yuv420p"]
+        fixture = "scene.mp4" if args.scene and detached and unit == unit_ids[0] else "test.mp4"
+        command += ["--name", name, "--network", f"{platform_project}_default",
+                    "--mount", f"type=volume,source={fixture_volume},target=/fixtures,readonly",
+                    "--entrypoint", "ffmpeg", IMAGE, "-loglevel", "error", "-re", "-stream_loop", "-1",
+                    "-i", f"/fixtures/{fixture}", "-t", str(duration), "-c:v", "copy"]
+        if uses_rtmp:
+            query = urlencode({"user": unit, "pass": password})
+            command += ["-f", "flv", f"{args.transport}://unit-ingress:{port}/{path or unit}?{query}"]
         else:
-            input_args = ["-f", "lavfi", "-i", "testsrc2=size=640x360:rate=10"]
-        command += ["--entrypoint", "ffmpeg", IMAGE, "-loglevel", "error", "-re", *input_args,
-                    "-t", str(duration), "-c:v", "libx264", "-threads", "1", "-preset", "ultrafast",
-                    "-tune", "zerolatency", "-g", "10", "-f", "rtsp", "-rtsp_transport", "tcp",
-                    f"rtsp://{unit}:{password}@unit-ingress:8554/{path or unit}"]
+            command += ["-f", "rtsp", "-rtsp_transport", "tcp",
+                        f"{args.transport}://{unit}:{password}@unit-ingress:{port}/{path or unit}"]
         return command
 
     def check_scene(first):
@@ -93,9 +125,17 @@ def main():
         fetch("/api/v1/login", json.dumps({
             "username": "admin", "password": env["PLATFORM_ADMIN_PASSWORD"],
         }).encode())
-        deadline = time.monotonic() + 45
+        deadline = time.monotonic() + 90
+        hls_seen, incident_seen = False, False
         while time.monotonic() < deadline:
-            data = json.loads(fetch("/api/v1/dashboard"))
+            try:
+                data = json.loads(fetch("/api/v1/dashboard"))
+            except (TimeoutError, URLError) as error:
+                if isinstance(error, HTTPError) and error.code not in (502, 503, 504):
+                    raise
+                print(f"frontend/backend dashboard request: {type(error).__name__}; retrying", flush=True)
+                time.sleep(3)
+                continue
             camera = next(row for row in data["cameras"] if row["id"] == first)
             incident = next((row for row in data["incidents"] if row["cameraId"] == first), None)
             try:
@@ -104,13 +144,30 @@ def main():
                 if error.code != 404:
                     raise
                 playlist = b""
+            if playlist.startswith(b"#EXTM3U") and not hls_seen:
+                hls_seen = True
+                print(f"{first}: HLS playlist available.", flush=True)
+            if incident and not incident_seen:
+                incident_seen = True
+                print(f"{first}: backend recorded PPE incident {incident['id']}.", flush=True)
             if playlist.startswith(b"#EXTM3U") and incident:
+                media_url = camera["streamUrl"]
+                for _ in range(2):
+                    entries = [line for line in playlist.decode().splitlines() if line and not line.startswith("#")]
+                    if not entries:
+                        break
+                    media_url = urljoin(media_url, entries[-1])
+                    playlist = fetch(media_url)
+                    if playlist and not playlist.startswith(b"#EXTM3U"):
+                        break
+                if not playlist or playlist.startswith(b"#EXTM3U"):
+                    raise RuntimeError(f"frontend {first}: HLS playlist had no playable media segment")
                 jpeg = fetch(incident["imageUrl"])
                 if jpeg.startswith(b"\xff\xd8") and jpeg.endswith(b"\xff\xd9"):
-                    print(f"{first}: HLS playlist and PPE incident JPEG {incident['id']} verified.", flush=True)
+                    print(f"{first}: HLS media segment and PPE incident JPEG {incident['id']} verified.", flush=True)
                     return
             time.sleep(3)
-        raise RuntimeError(f"frontend/worker/backend {first}: HLS and incident JPEG were not ready before timeout")
+        raise RuntimeError(f"frontend/worker/backend {first}: HLS={hls_seen}, incident={incident_seen} before timeout")
 
     try:
         print(f"Registry project {registry_project}; Platform project {platform_project}", flush=True)
@@ -119,6 +176,9 @@ def main():
             compose(registry, "build", "api", "dashboard", timeout=1200)
             print("Building SiteGuard backend, frontend, ingress gate, and worker images.", flush=True)
             compose(platform, "build", "backend", "frontend", "unit-gate", "worker", timeout=1200)
+        run(["docker", "volume", "create", fixture_volume], "fixture volume creation")
+        fixture_ready = True
+        encode_fixtures()
         compose(registry, "up", "-d", "--no-build")
         address = compose(registry, "port", "dashboard", "3000")
         origin = "http://" + address.splitlines()[0]
@@ -129,17 +189,49 @@ def main():
         compose(platform, "up", "-d", "--no-build", "postgres", "backend", "frontend", "mediamtx", "unit-ingress",
                 "unit-gate", "worker")
         time.sleep(5)
+        if tls_enabled or uses_rtmp:
+            mappings = json.loads(compose(platform, "ps", "--format", "json", "unit-ingress").splitlines()[0])
+            if isinstance(mappings, list):
+                mappings = mappings[0]
+            expected_ports = {8322, 1936} if tls_enabled else {1935}
+            if {entry["TargetPort"] for entry in mappings["Publishers"]} != expected_ports:
+                raise RuntimeError(f"unit-ingress: expected only host port mappings {sorted(expected_ports)}")
+        if tls_enabled:
+            address = compose(platform, "port", "unit-ingress", str(port)).splitlines()[0]
+            host, mapped_port = address.rsplit(":", 1)
+            context = ssl.create_default_context(cafile=str(args.tls_cert))
+            with socket.create_connection((host, int(mapped_port)), timeout=8) as connection:
+                with context.wrap_socket(connection, server_hostname="unit-ingress") as tls:
+                    print(f"{args.transport.upper()} certificate verified using {tls.version()}.", flush=True)
         first = unit_ids[0]
+        def rtmp_failures():
+            return compose(platform, "logs", "--no-color", "unit-ingress").count("authentication failed")
+
         for label, password, path in (("wrong-password", "invalid-password", first),
                                       ("wrong-path", passwords[first], unit_ids[-1] if args.streams > 1 else "CCTV-999999")):
-            probe = subprocess.run(publish(f"{platform_project}-{label}", first, password, 2, path=path),
-                                   cwd=ROOT, timeout=35, capture_output=True, encoding="utf-8", errors="replace")
-            if probe.returncode == 0 or "401 Unauthorized" not in probe.stderr:
-                raise RuntimeError(f"unit-ingress {label}: expected RTSP 401")
-        print("RTSP rejected wrong password and wrong path.", flush=True)
+            before = rtmp_failures() if uses_rtmp else 0
+            try:
+                probe = subprocess.run(
+                    publish(f"{platform_project}-{label}", first, password, 2, path=path),
+                    cwd=ROOT, timeout=35, capture_output=True, encoding="utf-8", errors="replace",
+                )
+            except subprocess.TimeoutExpired:
+                raise RuntimeError(f"unit-ingress {label}: publisher probe timed out") from None
+            if uses_rtmp:
+                # The short FFmpeg sender can finish before MediaMTX closes an unauthorized connection.
+                for _ in range(8):
+                    if rtmp_failures() > before:
+                        break
+                    time.sleep(1)
+                rejected = rtmp_failures() > before
+            else:
+                rejected = probe.returncode != 0 and "401 Unauthorized" in probe.stderr
+            if not rejected:
+                raise RuntimeError(f"unit-ingress {label}: expected {args.transport.upper()} authentication rejection")
+        print(f"{args.transport.upper()} rejected wrong password and wrong path.", flush=True)
         for unit, password in passwords.items():
             name = f"{platform_project}-{unit.lower()}"
-            run(publish(name, unit, password, args.duration + 180, detached=True), f"RTSP publisher {unit}")
+            run(publish(name, unit, password, args.duration + 300, detached=True), f"publisher {unit}")
             publishers.append(name)
 
         def active_units():
@@ -172,6 +264,8 @@ def main():
         cleanup = [(platform + ["stop"], "Platform cleanup"), (registry + ["stop"], "registry cleanup")]
         if publishers:
             cleanup.insert(0, (["docker", "stop", "-t", "2", *publishers], "publisher cleanup"))
+        if fixture_ready:
+            cleanup.append((["docker", "volume", "rm", fixture_volume], "fixture volume cleanup"))
         for command, stage in cleanup:
             try:
                 run(command, stage, env, timeout=45)

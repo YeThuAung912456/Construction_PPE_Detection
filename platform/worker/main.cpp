@@ -62,6 +62,10 @@ public:
         : yolo11_(format == "yolo11"), decoded_(decoded) {
         if (!yolo11_ && format != "yolox") throw std::runtime_error("MODEL_FORMAT must be yolo11 or yolox");
         Ort::SessionOptions options;
+        const auto threads = std::stoi(setting("INFERENCE_THREADS", "2"));
+        if (threads < 1 || threads > 32) throw std::runtime_error("INFERENCE_THREADS must be 1–32");
+        options.SetIntraOpNumThreads(threads);
+        options.AddConfigEntry("session.intra_op.allow_spinning", "0");
         options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
         const auto provider = setting("INFERENCE_PROVIDER", "CPU");
         if (provider == "OpenVINO") {
@@ -175,12 +179,15 @@ struct Pipeline {
     Pipeline& operator=(const Pipeline&) = delete;
 };
 
-void open(Pipeline& pipeline, const std::string& stream) {
+void open(Pipeline& pipeline, const std::string& stream, int maxRate) {
     GError* error = nullptr;
-    pipeline.element = gst_parse_launch(
-        "uridecodebin name=source ! videoconvert ! videoscale ! "
+    std::string description = "uridecodebin name=source ! ";
+    if (maxRate > 0) description += "videorate drop-only=true max-rate=" + std::to_string(maxRate) + " ! ";
+    description +=
+        "videoconvert ! videoscale ! "
         "video/x-raw,format=BGR,width=960,height=540,pixel-aspect-ratio=1/1 ! "
-        "appsink name=frames max-buffers=1 drop=true sync=false", &error);
+        "appsink name=frames max-buffers=1 drop=true sync=false";
+    pipeline.element = gst_parse_launch(description.c_str(), &error);
     if (error) {
         std::string message = error->message;
         g_error_free(error);
@@ -197,6 +204,12 @@ void open(Pipeline& pipeline, const std::string& stream) {
         if (g_object_class_find_property(G_OBJECT_GET_CLASS(child), "protocols"))
             gst_util_set_object_arg(G_OBJECT(child), "protocols", "tcp");
     }), nullptr);
+    if (maxRate > 0) {
+        g_signal_connect(source, "deep-element-added", G_CALLBACK(+[](GstBin*, GstBin*, GstElement* child, gpointer) {
+            if (g_object_class_find_property(G_OBJECT_GET_CLASS(child), "max-threads"))
+                gst_util_set_object_arg(G_OBJECT(child), "max-threads", "1");
+        }), nullptr);
+    }
     g_object_set(source, "uri", stream.c_str(), nullptr);
     gst_object_unref(source);
     if (gst_element_set_state(pipeline.element, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE)
@@ -332,14 +345,16 @@ public:
         frame.set_compliant(compliant);
         events::Receipt receipt;
         const auto status = stub_->ObserveFrame(&context, frame, &receipt);
-        if (!status.ok()) std::cerr << "frame observation not recorded: " << status.error_message() << '\n';
+        if (!status.ok())
+            std::osyncstream(std::cerr) << "worker " << camera_ << ": frame observation not recorded: "
+                                        << status.error_message() << '\n';
     }
 };
 
 void process(Detector& detector, std::mutex& inference, Reporter& reporter,
-             const std::string& stream, std::chrono::milliseconds interval) {
+             const std::string& stream, std::chrono::milliseconds interval, int maxRate) {
     Pipeline pipeline;
-    open(pipeline, stream);
+    open(pipeline, stream, maxRate);
     std::vector<Track> tracks;
     auto next = Clock::now(), nextObservation = next;
     while (!stopping) {
@@ -419,12 +434,12 @@ std::vector<CameraInput> cameraInputs() {
 }
 
 void runCamera(const CameraInput& camera, Detector& detector, std::mutex& inference,
-               std::chrono::milliseconds interval, std::atomic<bool>& failed) {
+               std::chrono::milliseconds interval, int maxRate, std::atomic<bool>& failed) {
     try {
         Reporter reporter(setting("INGEST_ADDRESS", "backend:9090"), camera.id);
         std::osyncstream(std::cout) << "worker " << camera.id << ": inference input started" << std::endl;
         while (!stopping) {
-            try { process(detector, inference, reporter, camera.stream, interval); }
+            try { process(detector, inference, reporter, camera.stream, interval, maxRate); }
             catch (const Ort::Exception&) { throw; }
             catch (const std::exception& error) {
                 std::osyncstream(std::cerr) << "worker " << camera.id << ": " << error.what() << '\n';
@@ -447,6 +462,7 @@ int main(int argc, char** argv) {
         if (cameras.size() > 1) cv::setNumThreads(1);
         const auto interval = std::chrono::milliseconds(std::stoi(setting("FRAME_INTERVAL_MS", "500")));
         if (interval < 100ms || interval > 5s) throw std::runtime_error("FRAME_INTERVAL_MS must be 100–5000");
+        const int maxRate = cameras.size() > 1 ? static_cast<int>((999 + interval.count()) / interval.count()) : 0;
         Detector detector(setting("MODEL_PATH", "/models/ppe.onnx"), setting("MODEL_FORMAT", "yolox"),
                           setting("YOLOX_DECODED", "false") == "true");
         if (argc == 2 && std::string(argv[1]) == "--check-model") {
@@ -461,7 +477,7 @@ int main(int argc, char** argv) {
             std::vector<std::jthread> workers;
             try {
                 for (const auto& camera : cameras) {
-                    workers.emplace_back([&, camera] { runCamera(camera, detector, inference, interval, failed); });
+                    workers.emplace_back([&, camera] { runCamera(camera, detector, inference, interval, maxRate, failed); });
                 }
             } catch (...) {
                 stopping = true;

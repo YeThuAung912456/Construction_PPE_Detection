@@ -17,7 +17,7 @@ func TestAdminOnly(t *testing.T) {
 	handler := adminOnly("select_model", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})
-	for role, want := range map[string]int{"Admin": http.StatusNoContent, "User": http.StatusForbidden} {
+	for role, want := range map[string]int{"Owner": http.StatusNoContent, "Admin": http.StatusNoContent, "User": http.StatusForbidden} {
 		response := httptest.NewRecorder()
 		handler(response, requestForRole(role))
 		if response.Code != want {

@@ -30,9 +30,7 @@ export function CameraFeed({ camera, onOpen }: { camera: Camera; onOpen?: () => 
       {poster && !stream && <img src={poster} onError={() => setFailedPoster(poster)} alt={camera.name + ' construction site preview'} />}
       {stream && <StreamVideo key={stream} url={stream} poster={camera.posterUrl} name={camera.name} />}
       {!poster && !stream && <div className="feed-placeholder"><VideoOff size={23} />{camera.status === 'Online' ? 'Feed unavailable' : camera.status}</div>}
-      <span className={'live-pill ' + (stream || poster ? '' : 'inactive')}><i />{stream ? 'STREAM' : poster ? 'SNAPSHOT' : camera.status === 'Online' ? 'UNAVAILABLE' : camera.status.toUpperCase()}</span>
       {onOpen && <button className="feed-button" aria-label={'Expand ' + camera.name} onClick={onOpen}><Maximize size={15} /></button>}
-      <span className="feed-id">{camera.id}</span>
     </div>
     <div className="feed-caption"><CameraIcon size={16} /><span><strong>{camera.name}</strong><small>{camera.zone}</small></span></div>
   </article>;

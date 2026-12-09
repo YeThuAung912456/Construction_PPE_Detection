@@ -1,0 +1,10 @@
+services:
+  unit-ingress:
+    environment:
+      MTX_RTMP: "yes"
+      MTX_RTMPADDRESS: ":1935"
+    ports: !override
+      - "${UNIT_PUBLISH_BIND:?Set the camera-facing LAN interface IP}:${UNIT_RTMP_PORT:-1935}:1935"
+  unit-gate:
+    environment:
+      UNIT_ALLOW_RTMP: "true"

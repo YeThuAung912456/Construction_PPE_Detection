@@ -1,4 +1,4 @@
-"""Authorize one RTSP publisher and relay its verified H.264 access units."""
+"""Authorize camera publishers and relay approved H.264 streams."""
 
 from hmac import compare_digest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -15,38 +15,23 @@ import gi
 gi.require_version("Gst", "1.0")
 from gi.repository import Gst
 
-from publisher_auth import registry_verifier
+from publisher_auth import READER, authorize, registry_verifier
 from unit_id import IdentityError, IdentityMissing, MAX_ACCESS_UNIT, UNIT_ID, validate_unit_id
 
 SCHEMA_UUID = UUID("5db432d0-4cd9-48c6-ae98-0000014c312b")
-READER = "unit-gate"
 GATE_TTL = 15
 INPUT_FORMAT = "video/x-h264,stream-format=byte-stream,alignment=au"
 
 
-def auth_handler(devices, verify_publisher, reader_password):
+def auth_handler(devices, verify_publisher, reader_password, allow_rtmp):
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             try:
                 length = int(self.headers.get("Content-Length", "0"))
                 if self.path != "/auth" or not 0 < length <= 4096:
                     raise ValueError
-                request = json.loads(self.rfile.read(length))
-                if not isinstance(request, dict):
-                    raise ValueError
-                key = request.get("password")
-                device = request.get("path")
-                allowed = (
-                    request.get("protocol") == "rtsp"
-                    and isinstance(device, str)
-                    and device in devices
-                    and isinstance(key, str)
-                    and (
-                        (request.get("action") == "publish" and request.get("user") == device
-                         and verify_publisher(device, key))
-                        or (request.get("action") == "read" and request.get("user") == READER
-                            and compare_digest(key.encode(), reader_password.encode()))
-                    )
+                allowed = authorize(
+                    json.loads(self.rfile.read(length)), devices, verify_publisher, reader_password, allow_rtmp
                 )
             except (ValueError, TypeError):
                 allowed = False
@@ -152,6 +137,9 @@ def main():
     if len(devices) > 16 or len(set(devices)) != len(devices) or not all(UNIT_ID.fullmatch(device) for device in devices):
         raise SystemExit("unit-gate configuration: set up to 16 distinct CCTV-000000 Unit IDs.")
     registry_url = os.getenv("UNIT_REGISTRY_VERIFY_URL")
+    allow_rtmp = os.getenv("UNIT_ALLOW_RTMP") == "true"
+    if allow_rtmp and not registry_url:
+        raise SystemExit("unit-gate configuration: RTMPS requires the Enterprise registry.")
     identity_mode = os.getenv("UNIT_IDENTITY_MODE", "sei")
     if identity_mode not in ("sei", "registry") or (not registry_url and (identity_mode == "registry" or len(devices) != 1)):
         raise SystemExit("unit-gate configuration: registry mode and multiple cameras require the Enterprise registry.")
@@ -170,7 +158,7 @@ def main():
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())
     Gst.init(None)
-    auth = ThreadingHTTPServer(("", 8081), auth_handler(set(devices), verify_publisher, reader_password))
+    auth = ThreadingHTTPServer(("", 8081), auth_handler(set(devices), verify_publisher, reader_password, allow_rtmp))
     Thread(target=auth.serve_forever, daemon=True).start()
     relays = [Thread(target=run_relay, args=(device, reader_password, stop, identity_mode == "sei")) for device in devices]
     for thread in relays:

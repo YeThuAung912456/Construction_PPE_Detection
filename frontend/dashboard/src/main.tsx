@@ -1,36 +1,36 @@
-import { Activity, Bell, CalendarDays, Camera as CameraIcon, ChevronDown, CircleAlert, FileBarChart2, HardHat, Layers3, LayoutDashboard, Menu, Radio, Settings as SettingsIcon, ShieldCheck, X } from 'lucide-react';
+import { Bell, Camera as CameraIcon, CircleAlert, FileBarChart2, HardHat, Layers3, LayoutDashboard, LogOut, Menu, Radio, Settings as SettingsIcon, ShieldCheck, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { accessApi, SessionExpired, siteApi } from './api';
 import type { Account } from './api';
 import { AccountsPage, PlatformAccess } from './access';
-import { CameraFeed, dateLabel, Dialog } from './components';
+import { CameraFeed, Dialog } from './components';
 import { CameraPage, IncidentsPage, LivePage, ModelsPage, Overview, ReportsPage, SettingsPage } from './pages';
 import type { Camera, Period, SiteData } from './types';
 import './styles.css';
 
 const navigation = {
-  overview: { label: 'Overview', title: 'Safety overview', icon: LayoutDashboard },
-  live: { label: 'Live Monitoring', title: 'Live CCTV monitoring', icon: Radio },
-  cameras: { label: 'Camera Management', title: 'Camera management', icon: CameraIcon },
-  incidents: { label: 'PPE Incidents', title: 'PPE incidents', icon: CircleAlert },
-  reports: { label: 'Reports', title: 'Safety reports', icon: FileBarChart2 },
-  models: { label: 'Model Management', title: 'Model management', icon: Layers3 },
+  live: { label: 'Live view', title: 'Live view', icon: Radio },
+  overview: { label: 'Overview', title: 'Overview', icon: LayoutDashboard },
+  cameras: { label: 'Cameras', title: 'Cameras', icon: CameraIcon },
+  incidents: { label: 'Incidents', title: 'PPE incidents', icon: CircleAlert },
+  reports: { label: 'Reports', title: 'Reports', icon: FileBarChart2 },
+  models: { label: 'AI models', title: 'AI models', icon: Layers3 },
   settings: { label: 'Settings', title: 'Settings', icon: SettingsIcon },
-  accounts: { label: 'User Accounts', title: 'User accounts', icon: ShieldCheck },
+  accounts: { label: 'Accounts', title: 'Accounts', icon: ShieldCheck },
 };
 
 type Page = keyof typeof navigation;
 const routes = Object.keys(navigation) as Page[];
 function currentPage(): Page {
   const route = location.hash.slice(1);
-  return routes.find(page => page === route) ?? 'overview';
+  return routes.find(page => page === route) ?? 'live';
 }
 
 function App({ account, expire }: { account: Account; expire: () => void }) {
   const [route, setPage] = useState(currentPage);
-  const admin = account.role === 'Admin';
-  const page = route === 'accounts' && !admin ? 'overview' : route;
+  const admin = account.role === 'Admin' || account.role === 'Owner';
+  const page = route === 'accounts' && !admin ? 'live' : route;
   const [data, setData] = useState<SiteData>();
   const [period, setPeriod] = useState<Period>(7);
   const [preview, setPreview] = useState<Camera>();
@@ -130,32 +130,25 @@ function App({ account, expire }: { account: Account; expire: () => void }) {
   return <div className="app-shell">
     <a className="skip-link" href="#main-content" onClick={event => { event.preventDefault(); document.getElementById('main-content')?.focus(); }}>Skip to content</a>
     <aside id="workspace-nav" className={'sidebar ' + (showMenu ? 'sidebar-open' : '')}>
-      <div className="brand-row"><a href="#overview" onClick={() => { if (page === 'overview' && showMenu) closeMenu(); }} className="brand"><span className="brand-icon"><HardHat size={24} /></span><span><strong>SiteGuard<span>.</span></strong><small>SAFETY OPERATIONS</small></span></a><button ref={menuClose} className="icon-button mobile-close" aria-label="Close navigation" onClick={closeMenu}><X size={21} /></button></div>
-      <div className="site-summary"><span className="site-icon"><Activity size={17} /></span><span><strong>{data?.settings.siteName ?? 'Construction site'}</strong><small>Monitoring workspace</small></span></div>
+      <div className="brand-row"><a href="#live" onClick={() => { if (page === 'live' && showMenu) closeMenu(); }} className="brand"><span className="brand-icon"><HardHat size={19} /></span><strong>SiteGuard</strong></a><button ref={menuClose} className="icon-button mobile-close" aria-label="Close navigation" onClick={closeMenu}><X size={21} /></button></div>
       <nav aria-label="Main navigation">
-        <div className="nav-label">WORKSPACE</div>
         {routes.filter(key => key !== 'accounts' || admin).map(key => {
           const { icon: Icon, label } = navigation[key];
           return <a key={key} href={'#' + key} onClick={() => { if (page === key && showMenu) closeMenu(); }} aria-current={page === key ? 'page' : undefined}><Icon size={19} />{label}</a>;
         })}
       </nav>
-      <div className="sidebar-footer"><ShieldCheck size={17} /> PPE Safety Platform</div>
     </aside>
     {showMenu && <button className="scrim" aria-label="Dismiss navigation" tabIndex={-1} onClick={closeMenu} />}
     <div className="workspace" inert={showMenu}>
       <header className="topbar"><div className="breadcrumb">
         <button ref={menuToggle} className="icon-button menu" onClick={() => setShowMenu(true)} aria-label="Open navigation" aria-expanded={showMenu} aria-controls="workspace-nav"><Menu size={23} /></button>
-        <span>Workspace</span><span className="crumb-divider">/</span><strong>{navigation[page].label}</strong>
+        <h1 ref={heading} tabIndex={-1}>{navigation[page].title}</h1>
       </div>
       <div className="header-actions">
         <button className="icon-button notification-button" aria-label={'Notifications, ' + alertCount + ' alerts'} onClick={() => setNotifications(true)}><Bell size={20} />{alertCount > 0 && <i />}</button>
-        <button className="profile-button" onClick={() => navigate('settings')} aria-label="Site settings"><span className="avatar"><SettingsIcon size={17} /></span><span className="profile-text">Site settings</span><ChevronDown size={15} /></button>
-        <button className="button" disabled={busy} onClick={() => void mutate(async () => { await accessApi.logout(); expire(); }, site => site, 'Signed out.')}>Sign out</button>
+        <button className="icon-button" aria-label="Sign out" title="Sign out" disabled={busy} onClick={() => void mutate(async () => { await accessApi.logout(); expire(); }, site => site, 'Signed out.')}><LogOut size={19} /></button>
       </div></header>
       <main id="main-content" tabIndex={-1}>
-        <div className="page-head"><h1 ref={heading} tabIndex={-1}>{navigation[page].title}</h1>
-          {data && <span className="date-chip"><CalendarDays size={17} /> {dateLabel(data.observedAt, data.settings.timezone)}, {new Intl.DateTimeFormat('en', { year: 'numeric', timeZone: data.settings.timezone }).format(new Date(data.observedAt))}</span>}
-        </div>
         {loadError && <div className="panel load-state" role="alert"><p>{loadError}</p><button className="button" onClick={() => retry(value => value + 1)}>Retry connection</button></div>}
         {!data && !loadError && <div className="panel load-state" role="status">Loading site data…</div>}
         {notice && <div className={'notice ' + (notice.error ? 'error' : '')} role={notice.error ? 'alert' : 'status'}>{notice.message}<button className="icon-button" aria-label="Dismiss message" onClick={() => setNotice(undefined)}><X size={17} /></button></div>}

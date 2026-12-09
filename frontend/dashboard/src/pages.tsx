@@ -1,4 +1,4 @@
-import { Camera as CameraIcon, CircleAlert, Download, Layers3, Plus, Search, Video } from 'lucide-react';
+import { Camera as CameraIcon, Download, Grid2x2, Layers3, Plus, Search, Video } from 'lucide-react';
 import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { Badge, CameraFeed, ComplianceChart, dateLabel, Dialog, IncidentTable, MetricCards } from './components';
@@ -13,7 +13,7 @@ export function Overview({ data, navigate, onOpen, period, setPeriod }: {
     <div className="analytics">
       <ComplianceChart history={data.history} period={period} onChange={setPeriod} />
       <section className="panel distribution">
-        <div className="panel-head"><div><h2>Violation breakdown</h2><p>By PPE category in this period</p></div><span className="section-icon"><CircleAlert size={18} /></span></div>
+        <div className="panel-head"><h2>Violation breakdown</h2></div>
         <Breakdown data={data} period={period} />
       </section>
     </div>
@@ -64,12 +64,38 @@ function StatusFilter({ value, change, options }: { value: string; change: (valu
 
 export function LivePage({ cameras, onOpen }: { cameras: Camera[]; onOpen: (camera: Camera) => void }) {
   const [status, setStatus] = useState('');
-  const rows = cameras.filter(camera => !status || camera.status === status);
-  return <section className="panel feed-panel">
-    <div className="panel-head"><div><h2>Site cameras</h2><p>{cameras.filter(camera => camera.status === 'Online').length} cameras online</p></div>
-    <StatusFilter value={status} change={setStatus} options={['Online', 'Offline', 'Maintenance']} /></div>
-    {rows.length ? <div className="feed-grid">{rows.map(camera => <CameraFeed key={camera.id} camera={camera} onOpen={() => onOpen(camera)} />)}</div> : <p className="empty">No matching cameras.</p>}
-  </section>;
+  const [query, setQuery] = useState('');
+  const [selectedId, setSelectedId] = useState('');
+  const [showGrid, setShowGrid] = useState(false);
+  const search = query.trim().toLowerCase();
+  const rows = cameras.filter(camera => (!status || camera.status === status)
+    && [camera.name, camera.id, camera.zone].some(value => value.toLowerCase().includes(search)));
+  const selected = rows.find(camera => camera.id === selectedId)
+    ?? rows.find(camera => camera.status === 'Online') ?? rows[0];
+
+  return <div className="live-layout">
+    <section className="panel live-list" aria-label="Cameras">
+      <div className="live-filters">
+        <label className="search"><Search size={16} /><input aria-label="Search cameras" placeholder="Search cameras" value={query} onChange={event => setQuery(event.target.value)} /></label>
+        <div className="live-filter-row">
+          <StatusFilter value={status} change={setStatus} options={['Online', 'Offline', 'Maintenance']} />
+          <button type="button" className="button" aria-label="Camera grid" title="Camera grid"
+            aria-pressed={showGrid} onClick={() => setShowGrid(open => !open)}><Grid2x2 size={16} /></button>
+        </div>
+      </div>
+      {rows.length ? <ul className="camera-list">{rows.map(camera => <li key={camera.id}>
+        <button type="button" aria-pressed={!showGrid && selected?.id === camera.id} onClick={() => { setSelectedId(camera.id); setShowGrid(false); }}>
+          <span><strong>{camera.name}</strong><small>{camera.id}</small></span>
+          <Badge value={camera.status} />
+        </button>
+      </li>)}</ul> : <p className="empty">No matching cameras.</p>}
+    </section>
+    {selected && <section className="live-feed" aria-label={showGrid ? 'Camera grid' : selected.name}>
+      {showGrid ? <div className="feed-grid">{rows.map(camera =>
+        <CameraFeed key={camera.id} camera={camera} onOpen={() => onOpen(camera)} />)}</div>
+        : <CameraFeed key={selected.id} camera={selected} onOpen={() => onOpen(selected)} />}
+    </section>}
+  </div>;
 }
 
 export function CameraPage({ data, add, update, busy, admin }: {
@@ -88,7 +114,7 @@ export function CameraPage({ data, add, update, busy, admin }: {
     if (await add({ name, zone, ...(admin && { modelId: String(fields.get('modelId')) || null }) })) setAdding(false);
   }
   return <section className="panel">
-    <div className="panel-head"><div><h2>Camera inventory</h2><p>{data.cameras.length} registered devices</p></div><div className="actions">
+    <div className="panel-head"><div className="actions">
       <StatusFilter value={status} change={setStatus} options={['Online', 'Offline', 'Maintenance']} />
       <button className="button primary" onClick={() => setAdding(true)}><Plus size={17} /> Add camera</button>
     </div></div>
@@ -118,7 +144,7 @@ export function IncidentsPage({ data, update, busy }: { data: SiteData; update: 
   const [query, setQuery] = useState('');
   const rows = data.incidents.filter(row => (!status || row.status === status) && [row.id, row.violation, data.cameras.find(camera => camera.id === row.cameraId)?.name].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
   return <section className="panel">
-    <div className="panel-head"><div><h2>Incident log</h2><p>{rows.length} matching records</p></div>
+    <div className="panel-head">
       <div className="actions"><label className="search"><Search size={17} /><input value={query} onChange={event => setQuery(event.target.value)} placeholder="Search incidents" aria-label="Search incidents" /></label>
       <StatusFilter value={status} change={setStatus} options={['Open', 'Resolved']} /></div>
     </div><IncidentTable data={data} rows={rows} onAction={update} busy={busy} />
@@ -135,7 +161,7 @@ export function ReportsPage({ data, period, setPeriod }: { data: SiteData; perio
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
   return <><ComplianceChart history={data.history} period={period} onChange={setPeriod} />
-    <section className="panel"><div className="panel-head"><div><h2>Daily safety report</h2><p>{rows.length} reporting days</p></div><button className="button primary" onClick={download} disabled={!rows.length}><Download size={17} /> Export CSV</button></div>
+    <section className="panel"><div className="panel-head"><button className="button primary" onClick={download} disabled={!rows.length}><Download size={17} /> Export CSV</button></div>
       <div className="table-scroll" tabIndex={0} role="region" aria-label="Daily safety report"><table>
         <thead><tr>{['Date', 'PPE compliance', 'Violations', 'Worker observations'].map(label => <th scope="col" key={label}>{label}</th>)}</tr></thead>
         <tbody>{[...rows].reverse().map(row => <tr key={row.date}><td>{dateLabel(row.date)}</td><td>{row.compliance == null ? '—' : row.compliance + '%'}</td><td>{row.violations}</td><td>{row.workers}</td></tr>)}</tbody>
@@ -156,7 +182,6 @@ export function ModelsPage({ data, select, busy }: { data: SiteData; select?: (m
 export function SettingsPage({ settings, save, busy }: { settings: Settings; save: (settings: Settings) => void; busy: boolean }) {
   const [draft, setDraft] = useState(settings);
   return <section className="panel settings-panel">
-    <div className="panel-head"><div><h2>Site preferences</h2><p>Manage site details and notification preferences</p></div></div>
     <form className="form" onSubmit={event => { event.preventDefault(); save({ ...draft, siteName: draft.siteName.trim() }); }}>
       <label>Site name<input required pattern=".*\S.*" value={draft.siteName} onChange={event => setDraft({ ...draft, siteName: event.target.value })} /></label>
       <label>Display time zone<select value={draft.timezone} onChange={event => setDraft({ ...draft, timezone: event.target.value })}>

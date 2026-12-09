@@ -1,0 +1,31 @@
+services:
+  unit-ingress:
+    environment:
+      MTX_RTSPENCRYPTION: optional
+      MTX_RTSPSADDRESS: ":8322"
+      MTX_RTSPSERVERKEY: /tls/server.key
+      MTX_RTSPSERVERCERT: /tls/server.crt
+      MTX_RTMP: "yes"
+      MTX_RTMPENCRYPTION: strict
+      MTX_RTMPSADDRESS: ":1936"
+      MTX_RTMPSERVERKEY: /tls/server.key
+      MTX_RTMPSERVERCERT: /tls/server.crt
+    volumes:
+      - type: bind
+        source: ${UNIT_TLS_CERT:?Set the PEM certificate path in UNIT_TLS_CERT}
+        target: /tls/server.crt
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${UNIT_TLS_KEY:?Set the PEM private key path in UNIT_TLS_KEY}
+        target: /tls/server.key
+        read_only: true
+        bind:
+          create_host_path: false
+    ports: !override
+      - "${UNIT_PUBLISH_BIND:?Set the SiteGuard LAN interface IP}:${UNIT_RTSPS_PORT:-8322}:8322"
+      - "${UNIT_PUBLISH_BIND:?Set the SiteGuard LAN interface IP}:${UNIT_RTMPS_PORT:-1936}:1936"
+  unit-gate:
+    environment:
+      UNIT_ALLOW_RTMP: "true"

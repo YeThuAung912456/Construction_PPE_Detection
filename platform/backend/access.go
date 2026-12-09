@@ -34,7 +34,7 @@ type accountKey struct{}
 
 func bootstrapAdmin(ctx context.Context, db *pgxpool.Pool) error {
 	var exists bool
-	if err := db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM platform_accounts WHERE role='Admin')`).Scan(&exists); err != nil || exists {
+	if err := db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM platform_accounts WHERE role IN ('Owner','Admin'))`).Scan(&exists); err != nil || exists {
 		return err
 	}
 	password := os.Getenv("PLATFORM_ADMIN_PASSWORD")
@@ -136,7 +136,7 @@ func currentAccount(r *http.Request) account {
 
 func requireAdmin(w http.ResponseWriter, r *http.Request, operation string) bool {
 	user := currentAccount(r)
-	if user.Role == "Admin" {
+	if user.Role == "Admin" || user.Role == "Owner" {
 		return true
 	}
 	log.Printf("platform access actor=%q operation=%s outcome=denied", user.Username, operation)

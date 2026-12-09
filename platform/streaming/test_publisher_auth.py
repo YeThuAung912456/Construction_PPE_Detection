@@ -3,7 +3,40 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 import unittest
 
-from publisher_auth import registry_verifier
+from publisher_auth import authorize, registry_verifier
+
+
+class IngressAuthorizationTest(unittest.TestCase):
+    def test_publisher_protocol_role_and_unit_are_bound_to_registry_credentials(self):
+        unit = "CCTV-000001"
+        devices = {unit, "CCTV-000002"}
+        def verify(device, password):
+            return (device, password) == (unit, "publisher-secret")
+
+        publish = dict(action="publish", user=unit, path=unit, password="publisher-secret")
+        self.assertTrue(authorize(dict(publish, protocol="rtsp"), devices, verify, "relay-secret"))
+        self.assertFalse(authorize(dict(publish, protocol="rtmp"), devices, verify, "relay-secret"))
+        for changes, allowed in [
+            ({}, True),
+            ({"password": "wrong"}, False),
+            ({"path": "CCTV-000002"}, False),
+            ({"path": "approved_" + unit}, False),
+            ({"action": "read"}, False),
+            ({"user": "unit-gate", "password": "relay-secret"}, False),
+            ({"path": []}, False),
+        ]:
+            with self.subTest(changes=changes):
+                request = dict(publish, protocol="rtmp") | changes
+                self.assertEqual(authorize(request, devices, verify, "relay-secret", allow_rtmp=True), allowed)
+
+    def test_only_the_private_rtsp_reader_can_read_ingress(self):
+        unit = "CCTV-000001"
+        request = dict(action="read", path=unit, user="unit-gate", password="relay-secret")
+        for protocol, expected in [("rtsp", True), ("rtmp", False), ("hls", False)]:
+            self.assertEqual(
+                authorize(dict(request, protocol=protocol), {unit}, lambda *_: True, "relay-secret", True),
+                expected,
+            )
 
 
 class RegistryVerificationTest(unittest.TestCase):

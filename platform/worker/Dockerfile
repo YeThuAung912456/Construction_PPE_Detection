@@ -34,5 +34,6 @@ COPY --from=build /opt/ort/lib/ /opt/ort/lib/
 COPY --from=build /src/build/siteguard-worker /usr/local/bin/
 COPY worker/supervise.py /usr/local/bin/siteguard-supervise.py
 ENV LD_LIBRARY_PATH=/opt/ort/lib
+ENV GSETTINGS_BACKEND=memory
 USER 10002:10002
 ENTRYPOINT ["python3", "-B", "/usr/local/bin/siteguard-supervise.py"]

@@ -5,5 +5,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY unit_id.py gate.py publisher_auth.py ./
+ENV GSETTINGS_BACKEND=memory
 USER 10003:10003
 ENTRYPOINT ["/usr/bin/python3", "-B", "-u", "gate.py"]
