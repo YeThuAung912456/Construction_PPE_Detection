@@ -23,6 +23,7 @@ const sessionSeconds = 12 * 60 * 60
 type account struct {
 	Username string `json:"username"`
 	Role     string `json:"role"`
+	Features []string `json:"features"`
 }
 
 type credentials struct {
@@ -45,7 +46,8 @@ func bootstrapAdmin(ctx context.Context, db *pgxpool.Pool) error {
 	if err != nil {
 		return err
 	}
-	_, err = db.Exec(ctx, `INSERT INTO platform_accounts VALUES ('admin',$1,'Admin') ON CONFLICT DO NOTHING`, hash)
+	_, err = db.Exec(ctx, `INSERT INTO platform_accounts (username,password_hash,role)
+ VALUES ('admin',$1,'Owner') ON CONFLICT DO NOTHING`, hash)
 	return err
 }
 
@@ -75,7 +77,7 @@ func (a *app) login(w http.ResponseWriter, r *http.Request) {
 	var hash []byte
 	user := account{Username: body.Username}
 	ctx := r.Context()
-	err := a.db.QueryRow(ctx, `SELECT password_hash, role FROM platform_accounts WHERE username=$1`, body.Username).Scan(&hash, &user.Role)
+	err := a.db.QueryRow(ctx, `SELECT password_hash, role, features FROM platform_accounts WHERE username=$1`, body.Username).Scan(&hash, &user.Role, &user.Features)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		accessError(w, "login_lookup", err)
 		return
@@ -92,8 +94,15 @@ func (a *app) login(w http.ResponseWriter, r *http.Request) {
 	}
 	token := base64.RawURLEncoding.EncodeToString(random[:])
 	digest := sha256.Sum256([]byte(token))
-	if _, err := a.db.Exec(ctx, `INSERT INTO platform_sessions VALUES ($1,$2,now() + interval '12 hours')`, digest[:], user.Username); err != nil {
+	result, err := a.db.Exec(ctx, `INSERT INTO platform_sessions
+ SELECT $1,username,now() + interval '12 hours'
+ FROM platform_accounts WHERE username=$2 AND password_hash=$3 FOR SHARE`, digest[:], user.Username, hash)
+	if err != nil {
 		accessError(w, "login_session", err)
+		return
+	}
+	if result.RowsAffected() != 1 {
+		http.Error(w, "sign in again", 401)
 		return
 	}
 	http.SetCookie(w, makeSessionCookie(token, sessionSeconds))
@@ -115,8 +124,8 @@ func (a *app) signedIn(next http.HandlerFunc) http.HandlerFunc {
 		}
 		digest := sha256.Sum256([]byte(cookie.Value))
 		var user account
-		err = a.db.QueryRow(r.Context(), `SELECT a.username,a.role FROM platform_sessions s
- JOIN platform_accounts a ON a.username=s.username WHERE s.token_hash=$1 AND s.expires_at>now()`, digest[:]).Scan(&user.Username, &user.Role)
+		err = a.db.QueryRow(r.Context(), `SELECT a.username,a.role,a.features FROM platform_sessions s
+ JOIN platform_accounts a ON a.username=s.username WHERE s.token_hash=$1 AND s.expires_at>now()`, digest[:]).Scan(&user.Username, &user.Role, &user.Features)
 		if errors.Is(err, pgx.ErrNoRows) {
 			http.Error(w, "sign in required", 401)
 			return
@@ -181,13 +190,127 @@ func (a *app) logout(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(204)
 }
 
+func (a *app) changePassword(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		CurrentPassword string `json:"currentPassword"`
+		NewPassword     string `json:"newPassword"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	if !validPassword(body.NewPassword) || body.NewPassword == body.CurrentPassword || !validPassword(body.CurrentPassword) {
+		http.Error(w, "enter your current password and a different new password of 16–72 bytes", 400)
+		return
+	}
+	ctx := r.Context()
+	user := currentAccount(r)
+	tx, err := a.db.Begin(ctx)
+	if err != nil {
+		accessError(w, "change_password_begin", err)
+		return
+	}
+	defer tx.Rollback(ctx)
+	var existing []byte
+	if err := tx.QueryRow(ctx, `SELECT password_hash FROM platform_accounts WHERE username=$1 FOR UPDATE`, user.Username).Scan(&existing); err != nil {
+		accessError(w, "change_password_lookup", err)
+		return
+	}
+	if bcrypt.CompareHashAndPassword(existing, []byte(body.CurrentPassword)) != nil {
+		log.Printf("platform access actor=%q operation=change_password outcome=denied", user.Username)
+		http.Error(w, "current password is incorrect", 403)
+		return
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(body.NewPassword), bcrypt.DefaultCost)
+	if err != nil {
+		accessError(w, "change_password_hash", err)
+		return
+	}
+	if _, err := tx.Exec(ctx, `UPDATE platform_accounts SET password_hash=$1 WHERE username=$2`, hash, user.Username); err != nil {
+		accessError(w, "change_password_save", err)
+		return
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM platform_sessions WHERE username=$1`, user.Username); err != nil {
+		accessError(w, "change_password_sessions", err)
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
+		accessError(w, "change_password_commit", err)
+		return
+	}
+	log.Printf("platform access actor=%q operation=change_password outcome=success", user.Username)
+	http.SetCookie(w, makeSessionCookie("", -1))
+	w.WriteHeader(204)
+}
+
+func (a *app) changeUsername(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Username        string `json:"username"`
+		CurrentPassword string `json:"currentPassword"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	user := currentAccount(r)
+	if !identifier.MatchString(body.Username) || body.Username == user.Username || !validPassword(body.CurrentPassword) {
+		http.Error(w, "enter a different valid username and your current password", http.StatusBadRequest)
+		return
+	}
+	ctx := r.Context()
+	tx, err := a.db.Begin(ctx)
+	if err != nil {
+		accessError(w, "change_username_begin", err)
+		return
+	}
+	defer tx.Rollback(ctx)
+	var hash []byte
+	if err := tx.QueryRow(ctx, `SELECT password_hash FROM platform_accounts WHERE username=$1 FOR UPDATE`, user.Username).Scan(&hash); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			http.Error(w, "session expired", http.StatusUnauthorized)
+		} else {
+			accessError(w, "change_username_lookup", err)
+		}
+		return
+	}
+	if bcrypt.CompareHashAndPassword(hash, []byte(body.CurrentPassword)) != nil {
+		log.Printf("platform access actor=%q operation=change_username outcome=denied", user.Username)
+		http.Error(w, "current password is incorrect", http.StatusForbidden)
+		return
+	}
+	if _, err := tx.Exec(ctx, `UPDATE platform_accounts SET username=$1 WHERE username=$2`, body.Username, user.Username); err != nil {
+		var pgError *pgconn.PgError
+		if errors.As(err, &pgError) && pgError.Code == "23505" {
+			log.Printf("platform access actor=%q operation=change_username target=%q outcome=conflict", user.Username, body.Username)
+			http.Error(w, "username already exists", http.StatusConflict)
+		} else {
+			accessError(w, "change_username_save", err)
+		}
+		return
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM platform_sessions WHERE username=$1`, body.Username); err != nil {
+		accessError(w, "change_username_sessions", err)
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
+		accessError(w, "change_username_commit", err)
+		return
+	}
+	log.Printf("platform access actor=%q operation=change_username target=%q outcome=success", user.Username, body.Username)
+	http.SetCookie(w, makeSessionCookie("", -1))
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (a *app) listAccounts(w http.ResponseWriter, r *http.Request) {
+	user := currentAccount(r)
 	queryJSON(w, a.db.QueryRow(r.Context(), `SELECT COALESCE(jsonb_agg(
- jsonb_build_object('username',username,'role',role) ORDER BY username),'[]') FROM platform_accounts`))
+ jsonb_build_object('username',username,'role',role,'features',features) ORDER BY username),'[]') FROM platform_accounts
+ WHERE $1='Owner' OR (role='User' AND created_by=$2)`, user.Role, user.Username))
 }
 
 func (a *app) createAccount(w http.ResponseWriter, r *http.Request) {
-	var body credentials
+	var body struct {
+		credentials
+		Role string `json:"role"`
+	}
 	if !decode(w, r, &body) {
 		return
 	}
@@ -195,12 +318,22 @@ func (a *app) createAccount(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid username or password length", 400)
 		return
 	}
+	user := currentAccount(r)
+	if body.Role == "" {
+		body.Role = "User"
+	}
+	if body.Role != "User" && (body.Role != "Admin" || user.Role != "Owner") {
+		log.Printf("platform access actor=%q operation=create_account outcome=role_denied", user.Username)
+		http.Error(w, "account role not permitted", 403)
+		return
+	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(body.Password), bcrypt.DefaultCost)
 	if err != nil {
 		accessError(w, "hash_account_password", err)
 		return
 	}
-	if _, err := a.db.Exec(r.Context(), `INSERT INTO platform_accounts VALUES ($1,$2,'User')`, body.Username, hash); err != nil {
+	if _, err := a.db.Exec(r.Context(), `INSERT INTO platform_accounts (username,password_hash,role,features,created_by)
+ VALUES ($1,$2,$3,ARRAY[]::text[],$4)`, body.Username, hash, body.Role, user.Username); err != nil {
 		var pgError *pgconn.PgError
 		if errors.As(err, &pgError) && pgError.Code == "23505" {
 			http.Error(w, "username already exists", 409)
@@ -210,5 +343,5 @@ func (a *app) createAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	log.Printf("platform access actor=%q operation=create_account target=%q outcome=success", currentAccount(r).Username, body.Username)
-	writeJSON(w, 201, account{Username: body.Username, Role: "User"})
+	writeJSON(w, 201, account{Username: body.Username, Role: body.Role, Features: []string{}})
 }

@@ -1,6 +1,7 @@
 """Exercise registry-only RTSP publishing and concurrent SiteGuard inference."""
 
 import argparse
+import base64
 from http.cookiejar import CookieJar
 import json
 import os
@@ -39,15 +40,21 @@ def main():
     parser.add_argument("--streams", type=int, choices=range(1, 17), default=2, metavar="1-16")
     parser.add_argument("--duration", type=int, default=30, help="seconds of simultaneous inference to verify")
     parser.add_argument("--build", action="store_true", help="build images before starting the test")
+    parser.add_argument("--reuse-registry-dashboard", action="store_true",
+                        help="reuse the existing siteguard-enterprise-dashboard image when building")
     parser.add_argument("--scene", action="store_true", help="verify HLS and a PPE snapshot from the first feed")
-    parser.add_argument("--transport", choices=("rtsp", "rtmp", "rtsps", "rtmps"), default="rtsp")
+    parser.add_argument("--overlay", action="store_true", help="verify detection preview and person boxes")
+    parser.add_argument("--transport", choices=("rtsp", "rtmp", "rtsps", "rtmps", "srt"), default="rtsp")
     parser.add_argument("--tls-cert", type=Path)
     parser.add_argument("--tls-key", type=Path)
     args = parser.parse_args()
     if args.duration < 10:
         parser.error("--duration must be at least 10 seconds")
+    if args.overlay and not args.scene:
+        parser.error("--overlay requires --scene")
     tls_enabled = args.transport in ("rtsps", "rtmps")
     uses_rtmp = args.transport in ("rtmp", "rtmps")
+    uses_srt = args.transport == "srt"
     if tls_enabled and not all(path and path.is_file() for path in (args.tls_cert, args.tls_key)):
         parser.error("encrypted tests require --tls-cert and --tls-key; use a test certificate for DNS:unit-ingress")
     unit_ids = [f"CCTV-{index:06}" for index in range(1, args.streams + 1)]
@@ -64,7 +71,7 @@ def main():
                DASHBOARD_BIND="127.0.0.1", DASHBOARD_PORT="0", UNIT_PUBLISH_BIND="127.0.0.1",
                UNIT_PUBLISH_PORT="0", UNIT_ID=unit_ids[0], UNIT_IDS=",".join(unit_ids),
                UNIT_IDENTITY_MODE="registry", MODEL_FORMAT="yolo11", MODEL_PATH="/models/finalboss.onnx")
-    port = {"rtsp": 8554, "rtmp": 1935, "rtsps": 8322, "rtmps": 1936}[args.transport]
+    port = {"rtsp": 8554, "rtmp": 1935, "rtsps": 8322, "rtmps": 1936, "srt": 8890}[args.transport]
     if tls_enabled:
         platform[-2:-2] = ["-f", "compose.wan-ingress.yaml"]
         env.update(UNIT_TLS_CERT=str(args.tls_cert.resolve()), UNIT_TLS_KEY=str(args.tls_key.resolve()),
@@ -72,6 +79,9 @@ def main():
     elif uses_rtmp:
         platform[-2:-2] = ["-f", "compose.lan-rtmp-ingress.yaml"]
         env["UNIT_RTMP_PORT"] = "0"
+    elif uses_srt:
+        platform[-2:-2] = ["-f", "compose.lan-srt-ingress.yaml"]
+        env.update(UNIT_SRT_PORT="0", UNIT_SRT_PASSPHRASE=token_hex(24))
     publishers = []
     fixture_volume = f"{platform_project}-fixtures"
     fixture_ready = False
@@ -107,6 +117,10 @@ def main():
         if uses_rtmp:
             query = urlencode({"user": unit, "pass": password})
             command += ["-f", "flv", f"{args.transport}://unit-ingress:{port}/{path or unit}?{query}"]
+        elif uses_srt:
+            stream_id = f"publish:{path or unit}:{unit}:{password}"
+            command += ["-f", "mpegts", f"srt://unit-ingress:{port}?streamid={stream_id}"
+                        f"&passphrase={env['UNIT_SRT_PASSPHRASE']}&pkt_size=1316"]
         else:
             command += ["-f", "rtsp", "-rtsp_transport", "tcp",
                         f"{args.transport}://{unit}:{password}@unit-ingress:{port}/{path or unit}"]
@@ -127,6 +141,7 @@ def main():
         }).encode())
         deadline = time.monotonic() + 90
         hls_seen, incident_seen = False, False
+        overlay_seen = not args.overlay
         while time.monotonic() < deadline:
             try:
                 data = json.loads(fetch("/api/v1/dashboard"))
@@ -150,7 +165,21 @@ def main():
             if incident and not incident_seen:
                 incident_seen = True
                 print(f"{first}: backend recorded PPE incident {incident['id']}.", flush=True)
-            if playlist.startswith(b"#EXTM3U") and incident:
+            if not overlay_seen:
+                raw = fetch(f"/api/v1/cameras/{first}/detections")
+                if raw:
+                    preview = json.loads(raw)
+                    image = base64.b64decode(preview["jpeg"], validate=True)
+                    if not image.startswith(b"\xff\xd8") or not image.endswith(b"\xff\xd9"):
+                        raise RuntimeError(f"worker/backend {first}: invalid detection preview JPEG")
+                    for box in preview["people"]:
+                        if not (0 <= box["x"] < box["x"] + box["width"] <= preview["width"]
+                                and 0 <= box["y"] < box["y"] + box["height"] <= preview["height"]):
+                            raise RuntimeError(f"worker/backend {first}: detection box outside its frame")
+                    if preview["people"]:
+                        overlay_seen = True
+                        print(f"{first}: detection preview JPEG and person boxes verified.", flush=True)
+            if playlist.startswith(b"#EXTM3U") and incident and overlay_seen:
                 media_url = camera["streamUrl"]
                 for _ in range(2):
                     entries = [line for line in playlist.decode().splitlines() if line and not line.startswith("#")]
@@ -167,13 +196,15 @@ def main():
                     print(f"{first}: HLS media segment and PPE incident JPEG {incident['id']} verified.", flush=True)
                     return
             time.sleep(3)
-        raise RuntimeError(f"frontend/worker/backend {first}: HLS={hls_seen}, incident={incident_seen} before timeout")
+        raise RuntimeError(f"frontend/worker/backend {first}: HLS={hls_seen}, incident={incident_seen}, "
+                           f"overlay={overlay_seen} before timeout")
 
     try:
         print(f"Registry project {registry_project}; Platform project {platform_project}", flush=True)
         if args.build:
             print("Building Enterprise registry images.", flush=True)
-            compose(registry, "build", "api", "dashboard", timeout=1200)
+            registry_services = ["api"] if args.reuse_registry_dashboard else ["api", "dashboard"]
+            compose(registry, "build", *registry_services, timeout=1200)
             print("Building SiteGuard backend, frontend, ingress gate, and worker images.", flush=True)
             compose(platform, "build", "backend", "frontend", "unit-gate", "worker", timeout=1200)
         run(["docker", "volume", "create", fixture_volume], "fixture volume creation")
@@ -196,6 +227,8 @@ def main():
             expected_ports = {8322, 1936} if tls_enabled else {1935}
             if {entry["TargetPort"] for entry in mappings["Publishers"]} != expected_ports:
                 raise RuntimeError(f"unit-ingress: expected only host port mappings {sorted(expected_ports)}")
+        if uses_srt:
+            compose(platform, "port", "--protocol", "udp", "unit-ingress", str(port))
         if tls_enabled:
             address = compose(platform, "port", "unit-ingress", str(port)).splitlines()[0]
             host, mapped_port = address.rsplit(":", 1)
@@ -204,12 +237,14 @@ def main():
                 with context.wrap_socket(connection, server_hostname="unit-ingress") as tls:
                     print(f"{args.transport.upper()} certificate verified using {tls.version()}.", flush=True)
         first = unit_ids[0]
-        def rtmp_failures():
+        def auth_failures():
+            if uses_srt:
+                return compose(platform, "logs", "--no-color", "unit-gate").count("SRT authorization denied")
             return compose(platform, "logs", "--no-color", "unit-ingress").count("authentication failed")
 
         for label, password, path in (("wrong-password", "invalid-password", first),
                                       ("wrong-path", passwords[first], unit_ids[-1] if args.streams > 1 else "CCTV-999999")):
-            before = rtmp_failures() if uses_rtmp else 0
+            before = auth_failures() if uses_rtmp or uses_srt else 0
             try:
                 probe = subprocess.run(
                     publish(f"{platform_project}-{label}", first, password, 2, path=path),
@@ -217,13 +252,13 @@ def main():
                 )
             except subprocess.TimeoutExpired:
                 raise RuntimeError(f"unit-ingress {label}: publisher probe timed out") from None
-            if uses_rtmp:
+            if uses_rtmp or uses_srt:
                 # The short FFmpeg sender can finish before MediaMTX closes an unauthorized connection.
                 for _ in range(8):
-                    if rtmp_failures() > before:
+                    if auth_failures() > before:
                         break
                     time.sleep(1)
-                rejected = rtmp_failures() > before
+                rejected = auth_failures() > before
             else:
                 rejected = probe.returncode != 0 and "401 Unauthorized" in probe.stderr
             if not rejected:

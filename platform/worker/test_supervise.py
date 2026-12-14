@@ -7,6 +7,13 @@ import supervise
 
 
 class ModelSwitchTest(unittest.TestCase):
+    @patch.dict(supervise.os.environ, {"WORKER_UNIT_IDS": "CCTV-000001,CCTV-000002,CCTV-000003"})
+    def test_camera_groups_isolate_tools_and_disable_ungranted_inference(self):
+        profile = {"format": "motion", "path": "", "tools": ["Motion"], "sampleMs": 1000}
+        groups = supervise.camera_groups({"CCTV-000001": profile, "CCTV-000003": profile})
+        self.assertEqual(groups[("motion", "", ("Motion",), 1000)], ["CCTV-000001", "CCTV-000003"])
+        self.assertEqual(next(ids for key, ids in groups.items() if key[0] == "monitor"), ["CCTV-000002"])
+
     @patch.dict(supervise.os.environ, {"WORKER_MODEL_URL": "http://backend/worker-model"})
     def test_failed_model_validation_preserves_running_inference(self):
         first = {"format": "yolo11", "path": "/models/finalboss.onnx"}

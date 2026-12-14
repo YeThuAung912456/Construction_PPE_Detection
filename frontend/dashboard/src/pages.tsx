@@ -1,30 +1,27 @@
-import { Camera as CameraIcon, Download, Grid2x2, Layers3, Plus, Search, Video } from 'lucide-react';
+import { Camera as CameraIcon, ChevronDown, Download, Grid2x2, Plus, RotateCcw, Search, SlidersHorizontal } from 'lucide-react';
 import { useState } from 'react';
-import type { FormEvent } from 'react';
+import type { FocusEvent, FormEvent, KeyboardEvent } from 'react';
 import { Badge, CameraFeed, ComplianceChart, dateLabel, Dialog, IncidentTable, MetricCards } from './components';
 import type { Camera, Incident, Period, Settings, SiteData } from './types';
 
-export function Overview({ data, navigate, onOpen, period, setPeriod }: {
-  data: SiteData; navigate: (page: 'live' | 'incidents') => void; onOpen: (camera: Camera) => void;
+export function Overview({ data, period, setPeriod, showIncidents }: {
+  data: SiteData;
   period: Period; setPeriod: (period: Period) => void;
+  showIncidents: boolean;
 }) {
   return <>
     <MetricCards data={data} />
     <div className="analytics">
       <ComplianceChart history={data.history} period={period} onChange={setPeriod} />
-      <section className="panel distribution">
+      {showIncidents && <section className="panel distribution">
         <div className="panel-head"><h2>Violation breakdown</h2></div>
         <Breakdown data={data} period={period} />
-      </section>
+      </section>}
     </div>
-    <section className="panel feed-panel">
-      <div className="panel-head"><h2>Camera overview</h2><button className="button" onClick={() => navigate('live')}><Video size={16} /> View cameras</button></div>
-      {data.cameras.length ? <div className="feed-grid">{data.cameras.slice(0, 3).map(camera => <CameraFeed key={camera.id} camera={camera} onOpen={() => onOpen(camera)} />)}</div> : <p className="empty">No cameras have been added.</p>}
-    </section>
-    <section className="panel">
-      <div className="panel-head"><h2>Recent PPE incidents</h2><button className="button" onClick={() => navigate('incidents')}>View incidents</button></div>
+    {showIncidents && <section className="panel">
+      <div className="panel-head"><h2>Recent detections</h2><a className="button" href="#incidents">View incidents</a></div>
       <IncidentTable rows={data.incidents.slice(0, 4)} data={data} />
-    </section>
+    </section>}
   </>;
 }
 
@@ -62,78 +59,113 @@ function StatusFilter({ value, change, options }: { value: string; change: (valu
   </select>;
 }
 
-export function LivePage({ cameras, onOpen }: { cameras: Camera[]; onOpen: (camera: Camera) => void }) {
-  const [status, setStatus] = useState('');
-  const [query, setQuery] = useState('');
-  const [selectedId, setSelectedId] = useState('');
-  const [showGrid, setShowGrid] = useState(false);
-  const search = query.trim().toLowerCase();
-  const rows = cameras.filter(camera => (!status || camera.status === status)
-    && [camera.name, camera.id, camera.zone].some(value => value.toLowerCase().includes(search)));
-  const selected = rows.find(camera => camera.id === selectedId)
-    ?? rows.find(camera => camera.status === 'Online') ?? rows[0];
+function closeLiveDropdown(control: HTMLElement) {
+  const dropdown = control.closest('details');
+  if (!dropdown) return;
+  dropdown.open = false;
+  dropdown.querySelector('summary')?.focus();
+}
 
-  return <div className="live-layout">
-    <section className="panel live-list" aria-label="Cameras">
-      <div className="live-filters">
-        <label className="search"><Search size={16} /><input aria-label="Search cameras" placeholder="Search cameras" value={query} onChange={event => setQuery(event.target.value)} /></label>
-        <div className="live-filter-row">
-          <StatusFilter value={status} change={setStatus} options={['Online', 'Offline', 'Maintenance']} />
-          <button type="button" className="button" aria-label="Camera grid" title="Camera grid"
-            aria-pressed={showGrid} onClick={() => setShowGrid(open => !open)}><Grid2x2 size={16} /></button>
-        </div>
+function leaveLiveDropdown(event: FocusEvent<HTMLDetailsElement>) {
+  if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
+}
+
+function escapeLiveDropdown(event: KeyboardEvent<HTMLDetailsElement>) {
+  if (event.key === 'Escape' && event.currentTarget.open) closeLiveDropdown(event.currentTarget);
+}
+
+export function LiveControls({ cameras, sites, site, showGrid, onSite, onSelect, onReset, onToggleGrid }: {
+  cameras: Camera[]; sites: string[]; site: string; showGrid: boolean;
+  onSite: (value: string) => void;
+  onSelect: (id: string) => void; onReset: () => void; onToggleGrid: () => void;
+}) {
+  return <div className="live-controls" role="group" aria-label="Live camera controls">
+    <details className="cctv-picker" onBlur={leaveLiveDropdown} onKeyDown={escapeLiveDropdown}>
+      <summary title="CCTV" aria-label={`CCTV (${cameras.length})`}>
+        <span>CCTV ({cameras.length})</span><ChevronDown size={16} aria-hidden="true" />
+      </summary>
+      <div className="cctv-options" role="region" aria-label="CCTV list" tabIndex={0}>
+        {cameras.length ? <ul>{cameras.map(camera => <li key={camera.id}>
+          <button type="button" title={camera.name} onClick={event => {
+            closeLiveDropdown(event.currentTarget);
+            onSelect(camera.id);
+          }}>{camera.name}</button>
+        </li>)}</ul> : <p className="empty">No matching cameras.</p>}
       </div>
-      {rows.length ? <ul className="camera-list">{rows.map(camera => <li key={camera.id}>
-        <button type="button" aria-pressed={!showGrid && selected?.id === camera.id} onClick={() => { setSelectedId(camera.id); setShowGrid(false); }}>
-          <span><strong>{camera.name}</strong><small>{camera.id}</small></span>
-          <Badge value={camera.status} />
-        </button>
-      </li>)}</ul> : <p className="empty">No matching cameras.</p>}
-    </section>
-    {selected && <section className="live-feed" aria-label={showGrid ? 'Camera grid' : selected.name}>
-      {showGrid ? <div className="feed-grid">{rows.map(camera =>
-        <CameraFeed key={camera.id} camera={camera} onOpen={() => onOpen(camera)} />)}</div>
-        : <CameraFeed key={selected.id} camera={selected} onOpen={() => onOpen(selected)} />}
-    </section>}
+    </details>
+    <details className="live-site-filter" onBlur={leaveLiveDropdown} onKeyDown={escapeLiveDropdown}>
+      <summary className="button live-filter-button" aria-label="Filter by Customer" title="Filter by Customer"><SlidersHorizontal size={16} aria-hidden="true" /> Filter</summary>
+      <div className="live-site-options" role="group" aria-label="Customer">
+        {['', ...sites].map(option => <button key={option} type="button" aria-pressed={site === option}
+          onClick={event => { closeLiveDropdown(event.currentTarget); onSite(option); }}>
+          {option || 'All customers'}
+        </button>)}
+      </div>
+    </details>
+    <button type="button" className="button live-reset-button" aria-label="Reset filters" title="Reset filters"
+      disabled={!site} onClick={onReset}><RotateCcw size={16} aria-hidden="true" /></button>
+    <button type="button" className="button" aria-label="Camera grid" title="Camera grid"
+      aria-pressed={showGrid} onClick={onToggleGrid}><Grid2x2 size={16} /></button>
   </div>;
 }
 
-export function CameraPage({ data, add, update, busy, admin }: {
-  data: SiteData; add: (camera: Pick<Camera, 'name' | 'zone'> & Partial<Pick<Camera, 'modelId'>>) => Promise<boolean>;
-  update: (id: string, change: Partial<Pick<Camera, 'status' | 'modelId'>>) => void; busy: boolean; admin: boolean;
+export function LivePage({ cameras, selectedId, showGrid, onOpen }: {
+  cameras: Camera[]; selectedId: string; showGrid: boolean;
+  onOpen: (camera: Camera) => void;
 }) {
-  const [adding, setAdding] = useState(false);
-  const [status, setStatus] = useState('');
-  const rows = data.cameras.filter(camera => !status || status === camera.status);
+  const selected = cameras.find(camera => camera.id === selectedId)
+    ?? cameras.find(camera => camera.status === 'Online') ?? cameras[0];
+
+  if (!selected) return null;
+  return <section className="live-feed" aria-label={showGrid ? 'Camera grid' : selected.name}>
+    {showGrid ? <div className="feed-grid">{cameras.map(camera =>
+      <CameraFeed key={camera.id} camera={camera} onOpen={() => onOpen(camera)} />)}</div>
+      : <CameraFeed key={selected.id} camera={selected} onOpen={() => onOpen(selected)} />}
+  </section>;
+}
+
+export function CameraControls({ query, onQuery, onAdd, busy }: {
+  query: string; onQuery: (value: string) => void; onAdd: () => void; busy: boolean;
+}) {
+  return <div className="camera-controls">
+    <label className="search"><Search size={17} aria-hidden="true" />
+      <input type="search" aria-label="Search cameras" placeholder="Search cameras" value={query}
+        onChange={event => onQuery(event.target.value)} />
+    </label>
+    <button type="button" className="button primary" disabled={busy} onClick={onAdd}><Plus size={17} aria-hidden="true" /> Add camera</button>
+  </div>;
+}
+
+export function CameraPage({ data, query, adding, closeAdd, add, update, busy }: {
+  query: string; adding: boolean; closeAdd: () => void;
+  data: SiteData; add: (camera: Pick<Camera, 'name' | 'zone'> & Partial<Pick<Camera, 'modelId'>>) => Promise<boolean>;
+  update: (id: string, change: Partial<Pick<Camera, 'status' | 'modelId'>>) => void; busy: boolean;
+}) {
+  const search = query.trim().toLowerCase();
+  const rows = data.cameras.filter(camera => [camera.name, camera.id, camera.zone]
+    .some(value => value.toLowerCase().includes(search)));
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
     const name = String(fields.get('name')).trim();
     const zone = String(fields.get('zone')).trim();
     if (!name || !zone) return;
-    if (await add({ name, zone, ...(admin && { modelId: String(fields.get('modelId')) || null }) })) setAdding(false);
+    if (await add({ name, zone })) closeAdd();
   }
   return <section className="panel">
-    <div className="panel-head"><div className="actions">
-      <StatusFilter value={status} change={setStatus} options={['Online', 'Offline', 'Maintenance']} />
-      <button className="button primary" onClick={() => setAdding(true)}><Plus size={17} /> Add camera</button>
-    </div></div>
     <div className="table-scroll" tabIndex={0} role="region" aria-label="Camera inventory"><table>
-      <thead><tr>{['Camera', 'Zone', 'Status', 'Assigned model', 'Availability'].map(label => <th scope="col" key={label}>{label}</th>)}</tr></thead>
+      <thead><tr>{['Camera', 'Customer', 'Status', 'Assigned model', 'Availability'].map(label => <th scope="col" key={label}>{label}</th>)}</tr></thead>
       <tbody>{rows.map(camera => <tr key={camera.id}><td><strong>{camera.name}</strong><small>{camera.id}</small></td><td>{camera.zone}</td><td><Badge value={camera.status} /></td>
-        <td>{camera.streamUrl || !admin ? (data.models.find(model => model.id === camera.modelId)?.name ?? 'Unassigned') :
-          <select disabled={busy} aria-label={'Assigned model for ' + camera.name} value={camera.modelId ?? ''} onChange={event => update(camera.id, { modelId: event.target.value || null })}>
-          <option value="">Unassigned</option>{data.models.map(model => <option key={model.id} value={model.id}>{model.name} {model.version}</option>)}
-        </select>}</td>
+        <td>{data.models.find(m => m.id === camera.modelId)?.name ?? (camera.modelId ? 'Assigned' : 'Off')}</td>
         <td><select disabled={busy} aria-label={'Availability for ' + camera.name} value={camera.status} onChange={event => update(camera.id, { status: event.target.value as Camera['status'] })}>
           <option>Online</option><option>Offline</option><option>Maintenance</option>
         </select></td></tr>)}</tbody>
     </table>{!rows.length && <p className="empty">No matching cameras.</p>}</div>
-    {adding && <Dialog title="Add camera" close={() => setAdding(false)}><form className="form" onSubmit={submit}>
+    {adding && <Dialog title="Add camera" close={closeAdd}><form className="form" onSubmit={submit}>
       <p>Register the camera in the inventory. Live streams are configured in the deployment.</p>
       <label>Camera name<input name="name" required maxLength={80} pattern=".*\S.*" placeholder="e.g. North Gate" /></label>
-      <label>Zone<input name="zone" required maxLength={80} pattern=".*\S.*" placeholder="e.g. Site Entrance" /></label>
-      {admin && <label>Detection model<select name="modelId"><option value="">Unassigned</option>{data.models.map(model => <option key={model.id} value={model.id}>{model.name} {model.version}</option>)}</select></label>}
+      <label>Customer<input name="zone" required maxLength={80} pattern=".*\S.*" /></label>
+
       <button type="submit" className="button primary" disabled={busy}><CameraIcon size={17} /> Add camera</button>
     </form></Dialog>}
   </section>;
@@ -154,42 +186,76 @@ export function IncidentsPage({ data, update, busy }: { data: SiteData; update: 
 export function ReportsPage({ data, period, setPeriod }: { data: SiteData; period: Period; setPeriod: (period: Period) => void }) {
   const rows = data.history.slice(-period);
   function download() {
-    const csv = ['Date,PPE compliance (%),Violations,Worker observations', ...rows.map(row => [row.date, row.compliance, row.violations, row.workers].join(','))].join('\r\n');
+    const csv = ['Date,PPE compliance (%),Detection events,PPE worker observations', ...rows.map(row => [row.date, row.compliance, row.violations, row.workers].join(','))].join('\r\n');
     const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
     const link = document.createElement('a');
-    link.href = url; link.download = 'ppe-safety-report-' + period + '-days.csv'; link.click();
+    link.href = url; link.download = 'camera-detection-report-' + period + '-days.csv'; link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
   return <><ComplianceChart history={data.history} period={period} onChange={setPeriod} />
     <section className="panel"><div className="panel-head"><button className="button primary" onClick={download} disabled={!rows.length}><Download size={17} /> Export CSV</button></div>
       <div className="table-scroll" tabIndex={0} role="region" aria-label="Daily safety report"><table>
-        <thead><tr>{['Date', 'PPE compliance', 'Violations', 'Worker observations'].map(label => <th scope="col" key={label}>{label}</th>)}</tr></thead>
-        <tbody>{[...rows].reverse().map(row => <tr key={row.date}><td>{dateLabel(row.date)}</td><td>{row.compliance == null ? '—' : row.compliance + '%'}</td><td>{row.violations}</td><td>{row.workers}</td></tr>)}</tbody>
+        <thead><tr>{['Date', 'PPE compliance', 'Detection events', 'PPE worker observations'].map(label => <th scope="col" key={label}>{label}</th>)}</tr></thead>
+        <tbody>{[...rows].reverse().map(row => <tr key={row.date}><td>{dateLabel(row.date)}</td><td>{row.compliance == null ? 'â€”' : row.compliance + '%'}</td><td>{row.violations}</td><td>{row.workers}</td></tr>)}</tbody>
       </table>{!rows.length && <p className="empty">No reports for this period.</p>}</div>
     </section></>;
 }
 
-export function ModelsPage({ data, select, busy }: { data: SiteData; select?: (modelId: string) => void; busy: boolean }) {
+export function ModelsPage({ data }: { data: SiteData }) {
   return <div className="model-grid">{data.models.map(model => <article className="panel model" key={model.id}>
-    <div className="model-head"><span className="metric-icon purple"><Layers3 size={21} /></span><Badge value={model.status === 'Production' ? 'Selected' : model.status} /></div>
-    <h2>{model.name}</h2><p>Version {model.version}</p>
-    <div className="model-stats"><div><strong>{model.precision == null ? '—' : model.precision + '%'}</strong><small>Validation precision</small></div><div><strong>{data.cameras.filter(camera => camera.modelId === model.id).length}</strong><small>Assigned cameras</small></div></div>
+    <div className="model-head">
+      <h2>{model.name}</h2>
+    </div>
+    <p>Version {model.version}</p>
     <div className="tags">{model.classes.map(label => <span key={label}>{label}</span>)}</div>
-    {select && model.status !== 'Production' && <button className="button" disabled={busy} onClick={() => select(model.id)}>Select model</button>}
+
   </article>)}{!data.models.length && <p className="empty">No detection models available.</p>}</div>;
 }
 
-export function SettingsPage({ settings, save, busy }: { settings: Settings; save: (settings: Settings) => void; busy: boolean }) {
+export function SettingsPage({ settings, save, busy, links }: {
+  settings: Settings; save: (settings: Settings) => void; busy: boolean;
+  links: ReadonlyArray<readonly [string, string]>;
+}) {
   const [draft, setDraft] = useState(settings);
-  return <section className="panel settings-panel">
-    <form className="form" onSubmit={event => { event.preventDefault(); save({ ...draft, siteName: draft.siteName.trim() }); }}>
-      <label>Site name<input required pattern=".*\S.*" value={draft.siteName} onChange={event => setDraft({ ...draft, siteName: event.target.value })} /></label>
-      <label>Display time zone<select value={draft.timezone} onChange={event => setDraft({ ...draft, timezone: event.target.value })}>
-        {[...new Set([settings.timezone, 'Asia/Yangon', 'Asia/Bangkok', 'Asia/Singapore', 'Europe/London', 'America/New_York', 'UTC'])].map(zone => <option key={zone}>{zone}</option>)}
-      </select></label>
-      <label className="check"><input type="checkbox" checked={draft.emailAlerts} onChange={event => setDraft({ ...draft, emailAlerts: event.target.checked })} /> In-app PPE incident alerts</label>
-      <label className="check"><input type="checkbox" checked={draft.offlineAlerts} onChange={event => setDraft({ ...draft, offlineAlerts: event.target.checked })} /> Camera offline alerts</label>
-      <button className="button primary" type="submit" disabled={busy}>Save preferences</button>
+  const timezones = [...new Set([settings.timezone, 'Asia/Yangon', 'UTC',
+    ...(Intl.supportedValuesOf?.('timeZone') ?? ['Asia/Bangkok', 'Asia/Singapore', 'Europe/London', 'America/New_York'])])];
+  const changed = draft.siteName.trim() !== settings.siteName || draft.timezone !== settings.timezone
+    || draft.emailAlerts !== settings.emailAlerts || draft.offlineAlerts !== settings.offlineAlerts;
+
+  return <div className="platform-settings">
+    <form onSubmit={event => {
+      event.preventDefault();
+      const normalized = { ...draft, siteName: draft.siteName.trim() };
+      setDraft(normalized);
+      save(normalized);
+    }}>
+      <div className="settings-grid">
+        <section className="panel">
+          <div className="panel-head"><h2>Site</h2></div>
+          <div className="form">
+            <label>Site name<input required pattern=".*\S.*" maxLength={80} value={draft.siteName} onChange={event => setDraft({ ...draft, siteName: event.target.value })} /></label>
+            <label>Display time zone<select value={draft.timezone} onChange={event => setDraft({ ...draft, timezone: event.target.value })}>
+              {timezones.map(zone => <option key={zone}>{zone}</option>)}
+            </select></label>
+          </div>
+        </section>
+        <section className="panel">
+          <div className="panel-head"><h2>Notifications</h2></div>
+          <div className="form">
+            <label className="check"><input type="checkbox" checked={draft.emailAlerts} onChange={event => setDraft({ ...draft, emailAlerts: event.target.checked })} /> Detection alerts</label>
+            <label className="check"><input type="checkbox" checked={draft.offlineAlerts} onChange={event => setDraft({ ...draft, offlineAlerts: event.target.checked })} /> Camera offline alerts</label>
+          </div>
+        </section>
+      </div>
+      <div className="settings-actions">
+        <button className="button primary" type="submit" disabled={busy || !changed}>Save changes</button>
+        <button className="button" type="button" disabled={busy || !changed} onClick={() => setDraft(settings)}>Discard</button>
+      </div>
     </form>
-  </section>;
+    {!!links.length && <section className="panel">
+      <div className="panel-head"><h2>Management</h2></div>
+      <nav className="settings-links" aria-label="Management">{links.map(([key, label]) =>
+        <a className="button" href={'#' + key} key={key}>{label}</a>)}</nav>
+    </section>}
+  </div>;
 }

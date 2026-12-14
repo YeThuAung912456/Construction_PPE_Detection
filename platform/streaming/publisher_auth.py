@@ -8,7 +8,7 @@ from urllib.request import Request, urlopen
 READER = "unit-gate"
 
 
-def authorize(request, devices, verify_publisher, reader_password, allow_rtmp=False):
+def authorize(request, devices, verify_publisher, reader_password, allow_rtmp=False, allow_srt=False):
     if not isinstance(request, dict):
         return False
     device = request.get("path")
@@ -17,7 +17,8 @@ def authorize(request, devices, verify_publisher, reader_password, allow_rtmp=Fa
         return False
     protocol, action, user = (request.get(key) for key in ("protocol", "action", "user"))
     if action == "publish":
-        return (protocol == "rtsp" or (allow_rtmp and protocol == "rtmp")) and (
+        return (protocol == "rtsp" or (allow_rtmp and protocol == "rtmp") or
+                (allow_srt and protocol == "srt")) and (
             user == device and verify_publisher(device, password)
         )
     return action == "read" and protocol == "rtsp" and user == READER and compare_digest(

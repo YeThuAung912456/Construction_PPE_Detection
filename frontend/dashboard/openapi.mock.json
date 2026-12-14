@@ -230,6 +230,9 @@
       "Camera": {
         "type": "object",
         "properties": {
+          "assignedTo": { "type": "string", "nullable": true },
+          "sampleMs": { "type": "integer", "nullable": true },
+          "tools": { "type": "array", "items": { "type": "string" } },
           "id": {
             "type": "string"
           },
@@ -252,6 +255,10 @@
               "string",
               "null"
             ]
+          },
+          "lastSeenAt": {
+            "type": ["string", "null"],
+            "format": "date-time"
           },
           "streamUrl": {
             "type": [

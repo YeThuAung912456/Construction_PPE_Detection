@@ -91,8 +91,9 @@ SiteGuard က CCTV ကြည့်တာ၊ PPE ဖြစ်စဉ် စစ်�
 | စာမျက်နှာ | အသုံးပြုပုံ |
 | --- | --- |
 | **Cameras** | Camera inventory၊ zone၊ status နဲ့ assigned model ကို ကြည့်ပါ။ **Add camera** က inventory record ထည့်တာဖြစ်ပြီး live stream ချိတ်ဖို့ deployment configuration လိုပါတယ်။ လက်ရှိ primary camera ရဲ့ RTSP URL ကို root `.env` ထဲက `CAMERA_SOURCE` မှာ သတ်မှတ်ပါတယ်။ |
-| **AI models** | Model အမည်၊ version၊ PPE classes နဲ့ assigned camera အရေအတွက်ကို ကြည့်ပါ။ Admin က **Select model** နဲ့ အသုံးပြုမယ့် model ကို ရွေးနိုင်ပါတယ်။ Root `.env` ထဲက `MODEL_FORMAT` နဲ့ `MODEL_PATH` က deployment ရဲ့ initial model နဲ့ custom artifact path သတ်မှတ်ဖို့ ဖြစ်ပါတယ်။ |
-| **Settings** | Site name နဲ့ display time zone ကို ပြင်ပါ။ မြန်မာအချိန်အတွက် **Asia/Yangon** ရွေးပါ။ **In-app PPE incident alerts** နဲ့ **Camera offline alerts** ကို လိုသလို ရွေးပြီး **Save preferences** နှိပ်ပါ။ Alerts ကို အပေါ်ဘက် ခေါင်းလောင်းပုံမှာ ကြည့်ပါ။ |
+| **AI models** | Review permitted models and their detection classes. Configure each camera in **Settings → Camera detection**. [Camera AI guide](CAMERA_AI.md) |
+| **Settings** | **Site** မှာ site name နဲ့ time zone ပြင်ပါ။ မြန်မာအချိန်အတွက် **Asia/Yangon** ရွေးပါ။ **Notifications** မှာ PPE incident နဲ့ camera offline alerts ကို သတ်မှတ်ပြီး **Save changes** နှိပ်ပါ။ |
+| **Account settings** | Sidebar အောက်က account menu မှာ ဖွင့်ပါ။ Password ပြောင်းပြီးရင် password အသစ်နဲ့ ပြန်ဝင်ပါ။ |
 
 **Retry connection** ပေါ်လာရင် backend ချိတ်ဆက်မှု ပြန်စမ်းနိုင်ပါတယ်။ Dashboard သို့မဟုတ် camera ပြဿနာ ဆက်ရှိရင် [Windows startup guide ရဲ့ ပြဿနာရှာရန် အဆင့်](#windows-startup-guide) ကို ကြည့်ပါ။
 
@@ -111,6 +112,42 @@ Sign in at the configured dashboard address without a URL hash. Expect **Live vi
 Use the browser Network tab for dashboard API or HLS errors. Check `frontend` for proxy failures, `backend` for sign-in or dashboard errors, and `mediamtx` for unavailable HLS streams.
 
 ## Run on Ubuntu
+
+### Verify Detection Overlay
+
+With Docker Compose, Python and `models/finalboss.onnx`, run from the repository root:
+
+```sh
+python -B enterprise/tests/check_direct_ingress.py --streams 1 --duration 10 --scene --overlay --transport rtsp --build
+```
+
+If the local `siteguard-enterprise-dashboard` image is already available, add `--reuse-registry-dashboard` to reuse it while still rebuilding SiteGuard.
+
+Expect the preview JPEG and person boxes, HLS segment, and incident snapshot checks to pass. In the Dashboard, sign in with Live view access and open **Detection Overlay**. Select a camera, toggle Detection boxes and PPE labels, then enable and resize the Safe Zone. The preview refreshes with the worker's five-second observations. The Safe Zone is a visual reference saved in this browser per account and camera. Changes to the zone leave PPE detection and incident rules as configured.
+
+Use the test's isolated project name in `docker compose -p TEST_PROJECT -f compose.yaml logs --tail 80 worker backend frontend`. Look for worker preview encoding errors, backend `detection_preview` validation or access errors, and the browser Network entry for `GET /api/v1/cameras/{id}/detections`.
+
+### Verify grouped PPE snapshots
+
+The worker waits for three observations of a missing PPE item on a tracked person. On a frame that confirms a new violation, it creates one incident and one full-frame JPEG per camera. The JPEG marks every detected person, including people wearing both PPE items. A continuing violation on the same track stays suppressed until the PPE is seen again or the track expires. Newly confirmed violations on later frames can produce another incident. The incident list and daily totals count incident records.
+
+Run from the repository root with Docker Engine or Docker Desktop, Compose and Python. The integrated check also needs the exported model at `models/finalboss.onnx`.
+
+```sh
+docker compose --profile inference build worker
+docker compose --profile inference run --rm --no-deps --entrypoint siteguard-worker worker --check-evidence
+python -B enterprise/tests/check_direct_ingress.py --streams 1 --duration 10 --scene --transport srt --build
+```
+
+Expect the worker check to report five annotated people in one JPEG after eight sample frames with unchanged detections. The integrated test expects an authorized feed, fresh worker observations, HLS media and a PPE incident JPEG. The test prints an isolated platform project name. In the following command, replace `TEST_PROJECT` with that name.
+
+```sh
+docker compose -p TEST_PROJECT -f compose.yaml logs --tail 80 worker backend mediamtx frontend
+```
+
+Inspect `worker` for an evidence-check assertion or JPEG encoding error, `backend` for incident ingestion or image storage, and `mediamtx` and `frontend` for live view.
+
+### Start SiteGuard
 
 Use Docker Engine with the Compose plugin, or replace `docker compose` with `podman compose` on a host with a Compose provider. Start at the repository root.
 

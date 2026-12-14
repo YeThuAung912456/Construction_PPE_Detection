@@ -23,16 +23,20 @@ GATE_TTL = 15
 INPUT_FORMAT = "video/x-h264,stream-format=byte-stream,alignment=au"
 
 
-def auth_handler(devices, verify_publisher, reader_password, allow_rtmp):
+def auth_handler(devices, verify_publisher, reader_password, allow_rtmp, allow_srt):
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             try:
                 length = int(self.headers.get("Content-Length", "0"))
                 if self.path != "/auth" or not 0 < length <= 4096:
                     raise ValueError
+                request = json.loads(self.rfile.read(length))
                 allowed = authorize(
-                    json.loads(self.rfile.read(length)), devices, verify_publisher, reader_password, allow_rtmp
+                    request, devices, verify_publisher,
+                    reader_password, allow_rtmp=allow_rtmp, allow_srt=allow_srt,
                 )
+                if not allowed and isinstance(request, dict) and request.get("protocol") == "srt":
+                    print("unit-gate SRT authorization denied: check publisher mode, Unit ID and registry credential.", flush=True)
             except (ValueError, TypeError):
                 allowed = False
             self.send_response(204 if allowed else 403)
@@ -138,8 +142,11 @@ def main():
         raise SystemExit("unit-gate configuration: set up to 16 distinct CCTV-000000 Unit IDs.")
     registry_url = os.getenv("UNIT_REGISTRY_VERIFY_URL")
     allow_rtmp = os.getenv("UNIT_ALLOW_RTMP") == "true"
+    allow_srt = os.getenv("UNIT_ALLOW_SRT") == "true"
     if allow_rtmp and not registry_url:
         raise SystemExit("unit-gate configuration: RTMPS requires the Enterprise registry.")
+    if allow_srt and not registry_url:
+        raise SystemExit("unit-gate configuration: SRT requires the Enterprise registry.")
     identity_mode = os.getenv("UNIT_IDENTITY_MODE", "sei")
     if identity_mode not in ("sei", "registry") or (not registry_url and (identity_mode == "registry" or len(devices) != 1)):
         raise SystemExit("unit-gate configuration: registry mode and multiple cameras require the Enterprise registry.")
@@ -158,7 +165,7 @@ def main():
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())
     Gst.init(None)
-    auth = ThreadingHTTPServer(("", 8081), auth_handler(set(devices), verify_publisher, reader_password, allow_rtmp))
+    auth = ThreadingHTTPServer(("", 8081), auth_handler(set(devices), verify_publisher, reader_password, allow_rtmp, allow_srt))
     Thread(target=auth.serve_forever, daemon=True).start()
     relays = [Thread(target=run_relay, args=(device, reader_password, stop, identity_mode == "sei")) for device in devices]
     for thread in relays:

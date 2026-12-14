@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -35,6 +36,7 @@ var schema string
 
 const maxJPEG = 2 << 20
 const cameraJSON = `jsonb_build_object('id', id, 'name', name, 'zone', zone, 'modelId', model_id,
+ 'assignedTo',created_by,'sampleMs',sample_ms,'tools', COALESCE(detection_tools,(SELECT classes FROM models WHERE models.id=model_id),'{}'::text[]), 'lastSeenAt', last_seen,
  'posterUrl', NULL, 'streamUrl', CASE WHEN media_path IS NOT NULL THEN '/live/' || media_path || '/index.m3u8' END,
  'status', CASE WHEN status = 'Online' AND (last_seen IS NULL OR last_seen < now() - interval '20 seconds') THEN 'Offline' ELSE status END)`
 const incidentJSON = `jsonb_build_object('id', id, 'cameraId', camera_id, 'violation', violation, 'severity', severity,
@@ -48,10 +50,11 @@ var unitIDPattern = regexp.MustCompile(`^CCTV-[0-9]{6}$`)
 
 type app struct {
 	events.UnimplementedEventIngestServer
-	db            *pgxpool.Pool
-	imageDir      string
-	models        map[string]inferenceModel
-	workerCameras map[string]string
+	db              *pgxpool.Pool
+	imageDir        string
+	models          map[string]inferenceModel
+	workerCameras   map[string]string
+	detectionFrames sync.Map
 }
 
 func env(key, fallback string) string {
@@ -109,12 +112,15 @@ func run() error {
 		return err
 	}
 	models := modelCatalog(env("MODEL_FORMAT", "yolox"))
+	if err := addOnlineModel(models); err != nil {
+		return err
+	}
 	for id, model := range models {
 		if id == modelID {
 			continue
 		}
 		if _, err := tx.Exec(startup, `INSERT INTO models (id,name,version,status,classes)
- VALUES ($1,$2,'1','Available',ARRAY['Person','Hard hat','Safety vest']) ON CONFLICT (id) DO NOTHING`, id, model.Name); err != nil {
+ VALUES ($1,$2,'1','Available',$3) ON CONFLICT (id) DO UPDATE SET classes=EXCLUDED.classes,name=EXCLUDED.name`, id, model.Name, model.Tools); err != nil {
 			return err
 		}
 	}
@@ -144,8 +150,7 @@ func run() error {
 		}
 		if _, err := tx.Exec(startup, `INSERT INTO cameras (id,name,zone,model_id,media_path)
    VALUES ($1,$4,'Construction zone',$3,$2)
-   ON CONFLICT (id) DO UPDATE SET model_id=EXCLUDED.model_id
-   WHERE cameras.media_path=EXCLUDED.media_path`, id, stream, modelID, name); err != nil {
+   ON CONFLICT (id) DO NOTHING`, id, stream, modelID, name); err != nil {
 			return err
 		}
 	}
@@ -205,17 +210,26 @@ func (a *app) routes() http.Handler {
 	r.HandleFunc("POST /api/v1/login", a.login)
 	r.HandleFunc("GET /api/v1/session", a.signedIn(a.session))
 	r.HandleFunc("DELETE /api/v1/session", a.signedIn(a.logout))
+	r.HandleFunc("PUT /api/v1/account/password", a.signedIn(a.changePassword))
+	r.HandleFunc("PUT /api/v1/account/username", a.signedIn(a.changeUsername))
 	r.HandleFunc("GET /api/v1/accounts", a.signedIn(adminOnly("list_accounts", a.listAccounts)))
 	r.HandleFunc("POST /api/v1/accounts", a.signedIn(adminOnly("create_account", a.createAccount)))
+	r.HandleFunc("PUT /api/v1/accounts/{username}/features", a.signedIn(adminOnly("update_features", a.updateFeatures)))
 	r.HandleFunc("PUT /api/v1/active-model", a.signedIn(adminOnly("select_model", a.selectModel)))
+	r.HandleFunc("GET /api/v1/accounts/{username}/models", a.signedIn(a.modelGrants))
+	r.HandleFunc("PUT /api/v1/accounts/{username}/models", a.signedIn(a.modelGrants))
+	r.HandleFunc("PUT /api/v1/cameras/{id}/detection", a.signedIn(featureOnly("settings", a.configureDetection)))
+	r.HandleFunc("PUT /api/v1/cameras/{id}/assignment", a.signedIn(a.assignCamera))
+	r.HandleFunc("GET /internal/worker/cameras", a.workerProfiles)
 	r.HandleFunc("GET /internal/worker/model", a.workerModel)
-	r.HandleFunc("GET /internal/session", a.signedIn(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) }))
+	r.HandleFunc("GET /internal/session", a.signedIn(featureOnly("live", a.authorizeMedia)))
 	r.HandleFunc("GET /api/v1/dashboard", a.signedIn(a.dashboard))
-	r.HandleFunc("POST /api/v1/cameras", a.signedIn(a.createCamera))
-	r.HandleFunc("PATCH /api/v1/cameras/{id}", a.signedIn(a.patchCamera))
-	r.HandleFunc("PATCH /api/v1/incidents/{id}", a.signedIn(a.patchIncident))
-	r.HandleFunc("GET /api/v1/incidents/{id}/image", a.signedIn(a.image))
-	r.HandleFunc("PUT /api/v1/settings", a.signedIn(a.updateSettings))
+	r.HandleFunc("GET /api/v1/cameras/{id}/detections", a.signedIn(featureOnly("live", a.detectionFrame)))
+	r.HandleFunc("POST /api/v1/cameras", a.signedIn(featureOnly("cameras", a.createCamera)))
+	r.HandleFunc("PATCH /api/v1/cameras/{id}", a.signedIn(featureOnly("cameras", a.patchCamera)))
+	r.HandleFunc("PATCH /api/v1/incidents/{id}", a.signedIn(featureOnly("incidents", a.patchIncident)))
+	r.HandleFunc("GET /api/v1/incidents/{id}/image", a.signedIn(featureOnly("incidents", a.image)))
+	r.HandleFunc("PUT /api/v1/settings", a.signedIn(featureOnly("settings", a.updateSettings)))
 	return r
 }
 
@@ -241,14 +255,19 @@ func queryJSON(w http.ResponseWriter, row pgx.Row) {
 }
 
 func (a *app) dashboard(w http.ResponseWriter, r *http.Request) {
+	user := currentAccount(r)
+	can := user.canUse
 	queryJSON(w, a.db.QueryRow(r.Context(), `
- WITH prefs AS (SELECT * FROM settings),
+ WITH prefs AS (SELECT * FROM settings WHERE singleton LIMIT 1),
+ visible_cameras AS (SELECT * FROM cameras WHERE camera_visible(created_by,$6,$7)),
+ visible_incidents AS (SELECT i.* FROM incidents i JOIN visible_cameras c ON c.id=i.camera_id),
  samples AS (
   SELECT (observed_at AT TIME ZONE timezone)::date AS day, sum(workers) AS workers, sum(compliant) AS compliant
-  FROM frame_samples CROSS JOIN prefs WHERE observed_at >= now() - interval '31 days' GROUP BY day
+  FROM frame_samples f JOIN visible_cameras c ON c.id=f.camera_id CROSS JOIN prefs
+  WHERE observed_at >= now() - interval '31 days' GROUP BY day
  ), totals AS (
   SELECT (occurred_at AT TIME ZONE timezone)::date AS day, count(*) AS violations
-  FROM incidents CROSS JOIN prefs WHERE occurred_at >= now() - interval '31 days' GROUP BY day
+  FROM visible_incidents CROSS JOIN prefs WHERE occurred_at >= now() - interval '31 days' GROUP BY day
  ), daily AS (
   SELECT calendar.day, jsonb_build_object('date',calendar.day,'workers',COALESCE(workers,0),'violations',COALESCE(violations,0),
    'compliance',round(100.0 * compliant / nullif(workers,0),1)) AS value
@@ -258,12 +277,16 @@ func (a *app) dashboard(w http.ResponseWriter, r *http.Request) {
  )
  SELECT jsonb_build_object(
   'observedAt', now(), 'settings', (SELECT `+settingsJSON+` FROM prefs),
-  'cameras', (SELECT COALESCE(jsonb_agg(`+cameraJSON+` ORDER BY id),'[]') FROM cameras),
+  'cameras', (SELECT COALESCE(jsonb_agg((`+cameraJSON+`) || CASE WHEN $5 THEN '{}'::jsonb
+    ELSE '{"streamUrl":null,"posterUrl":null}'::jsonb END ORDER BY id),'[]')
+    FROM visible_cameras WHERE $1),
   'incidents', (SELECT COALESCE(jsonb_agg(`+incidentJSON+` ORDER BY occurred_at DESC),'[]')
-    FROM (SELECT * FROM incidents ORDER BY occurred_at DESC LIMIT 500) i),
+    FROM (SELECT * FROM visible_incidents WHERE $2 ORDER BY occurred_at DESC LIMIT 500) i),
   'models', (SELECT COALESCE(jsonb_agg(jsonb_build_object('id',id,'name',name,'version',version,'status',status,
-   'classes',classes,'precision',precision) ORDER BY id),'[]') FROM models),
-  'history', (SELECT COALESCE(jsonb_agg(value ORDER BY day),'[]') FROM daily))`))
+   'classes',classes,'precision',precision) ORDER BY id),'[]') FROM models WHERE $3 AND id=ANY($8) AND model_allowed($6,id)),
+  'history', (SELECT COALESCE(jsonb_agg(value ORDER BY day),'[]') FROM daily WHERE $4))`,
+		can("live") || can("cameras") || can("overview") || can("incidents") || can("models") || can("settings"),
+		can("incidents"), can("models") || can("cameras") || can("settings"), can("overview") || can("reports"), can("live"), user.Username, user.Role, a.modelIDs()))
 }
 
 func decode(w http.ResponseWriter, r *http.Request, target any) bool {
@@ -302,8 +325,8 @@ func (a *app) createCamera(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "name and zone are required", 400)
 		return
 	}
-	queryJSON(w, a.db.QueryRow(r.Context(), `INSERT INTO cameras (id,name,zone,model_id)
-  VALUES (gen_random_uuid()::text,$1,$2,$3) RETURNING `+cameraJSON, name, zone, model))
+	queryJSON(w, a.db.QueryRow(r.Context(), `INSERT INTO cameras (id,name,zone,model_id,created_by,configured_by)
+  SELECT gen_random_uuid()::text,$1,$2,$3,$4,$4 WHERE $3::text IS NULL OR (model_allowed($4,$3) AND $3=ANY($5)) RETURNING `+cameraJSON, name, zone, model, currentAccount(r).Username, a.modelIDs()))
 }
 
 func (a *app) patchCamera(w http.ResponseWriter, r *http.Request) {
@@ -322,9 +345,12 @@ func (a *app) patchCamera(w http.ResponseWriter, r *http.Request) {
 	if !readCameraModel(w, r, body.ModelID, &model) {
 		return
 	}
+	user := currentAccount(r)
 	queryJSON(w, a.db.QueryRow(r.Context(), `UPDATE cameras SET status=COALESCE($2,status),
-  model_id=CASE WHEN $3 THEN $4 ELSE model_id END WHERE id=$1 AND (NOT $3 OR media_path IS NULL) RETURNING `+cameraJSON,
-		r.PathValue("id"), body.Status, body.ModelID != nil, model))
+  configured_by=CASE WHEN $3 THEN $5 ELSE configured_by END, detection_tools=CASE WHEN $3 THEN NULL ELSE detection_tools END,
+  model_id=CASE WHEN $3 THEN $4 ELSE model_id END WHERE id=$1 AND (NOT $3 OR media_path IS NULL)
+  AND (NOT $3 OR $4::text IS NULL OR (model_allowed($5,$4) AND $4=ANY($7))) AND camera_visible(created_by,$5,$6) RETURNING `+cameraJSON,
+		r.PathValue("id"), body.Status, body.ModelID != nil, model, user.Username, user.Role, a.modelIDs()))
 }
 
 func (a *app) patchIncident(w http.ResponseWriter, r *http.Request) {
@@ -336,7 +362,10 @@ func (a *app) patchIncident(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid incident status", 400)
 		return
 	}
-	queryJSON(w, a.db.QueryRow(r.Context(), `UPDATE incidents SET status=$2 WHERE id=$1 RETURNING `+incidentJSON, r.PathValue("id"), body.Status))
+	user := currentAccount(r)
+	queryJSON(w, a.db.QueryRow(r.Context(), `UPDATE incidents SET status=$2 WHERE id=$1
+  AND camera_id IN (SELECT id FROM cameras WHERE camera_visible(created_by,$3,$4)) RETURNING `+incidentJSON,
+		r.PathValue("id"), body.Status, user.Username, user.Role))
 }
 
 func (a *app) updateSettings(w http.ResponseWriter, r *http.Request) {
@@ -356,8 +385,14 @@ func (a *app) updateSettings(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid time zone", 400)
 		return
 	}
-	queryJSON(w, a.db.QueryRow(r.Context(), `UPDATE settings SET site_name=$1,timezone=$2,email_alerts=$3,offline_alerts=$4
-  WHERE singleton RETURNING `+settingsJSON, body.SiteName, body.Timezone, body.EmailAlerts, body.OfflineAlerts))
+	var saved json.RawMessage
+	if err := a.db.QueryRow(r.Context(), `UPDATE settings SET site_name=$1,timezone=$2,email_alerts=$3,offline_alerts=$4
+ WHERE singleton RETURNING `+settingsJSON, body.SiteName, body.Timezone, body.EmailAlerts, body.OfflineAlerts).Scan(&saved); err != nil {
+		accessError(w, "update_settings", err)
+		return
+	}
+	log.Printf("platform access actor=%q operation=update_settings outcome=success", currentAccount(r).Username)
+	writeJSON(w, http.StatusOK, saved)
 }
 
 func (a *app) image(w http.ResponseWriter, r *http.Request) {
@@ -367,7 +402,11 @@ func (a *app) image(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var exists bool
-	if err := a.db.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM incidents WHERE id=$1)`, id).Scan(&exists); err != nil {
+	user := currentAccount(r)
+	if err := a.db.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM incidents i
+  JOIN cameras c ON c.id=i.camera_id WHERE i.id=$1 AND camera_visible(c.created_by,$2,$3))`,
+		id, user.Username, user.Role).Scan(&exists); err != nil {
+		log.Printf("platform access actor=%q operation=incident_image target=%q outcome=query_failed: %v", user.Username, id, err)
 		http.Error(w, "database unavailable", 503)
 		return
 	}
@@ -449,13 +488,16 @@ func (a *app) ObserveFrame(ctx context.Context, e *events.FrameObservation) (*ev
 	if e.Compliant > e.Workers || e.Workers > 10000 {
 		return nil, status.Error(codes.InvalidArgument, "invalid worker counts")
 	}
-	_, err := a.db.Exec(ctx, `WITH saved AS (
+	saved, err := a.db.Exec(ctx, `WITH saved AS (
   INSERT INTO frame_samples (id,camera_id,observed_at,workers,compliant) VALUES ($1,$2,$3,$4,$5)
   ON CONFLICT DO NOTHING RETURNING camera_id, observed_at)
   UPDATE cameras SET last_seen=greatest(last_seen,saved.observed_at) FROM saved WHERE cameras.id=saved.camera_id`,
 		e.Id, e.CameraId, time.UnixMilli(e.TimestampMs), int(e.Workers), int(e.Compliant))
 	if err != nil {
 		return nil, ingestError(err)
+	}
+	if saved.RowsAffected() != 0 {
+		a.saveDetectionFrame(e)
 	}
 	return &events.Receipt{}, nil
 }

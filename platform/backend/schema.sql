@@ -24,10 +24,55 @@ BEGIN
   END IF;
 END $$;
 CREATE UNIQUE INDEX IF NOT EXISTS platform_single_owner ON platform_accounts (role) WHERE role = 'Owner';
+ALTER TABLE platform_accounts ADD COLUMN IF NOT EXISTS features text[] NOT NULL
+  DEFAULT ARRAY['live','overview','cameras','incidents','reports','models','settings'];
+ALTER TABLE platform_accounts ADD COLUMN IF NOT EXISTS created_by text
+  REFERENCES platform_accounts(username) ON UPDATE CASCADE ON DELETE SET NULL;
+ALTER TABLE cameras ADD COLUMN IF NOT EXISTS created_by text
+  REFERENCES platform_accounts(username) ON UPDATE CASCADE ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS cameras_created_by ON cameras (created_by);
+CREATE OR REPLACE FUNCTION camera_visible(creator text, viewer text, viewer_role text)
+RETURNS boolean LANGUAGE sql STABLE AS $$
+  SELECT viewer_role = 'Owner' OR creator = viewer OR (
+    viewer_role = 'Admin' AND EXISTS (
+      SELECT 1 FROM platform_accounts WHERE username = creator AND role = 'User' AND created_by = viewer
+    )
+  );
+$$;
 CREATE TABLE IF NOT EXISTS platform_sessions (
-  token_hash bytea PRIMARY KEY, username text NOT NULL REFERENCES platform_accounts(username) ON DELETE CASCADE,
+  token_hash bytea PRIMARY KEY, username text NOT NULL REFERENCES platform_accounts(username) ON UPDATE CASCADE ON DELETE CASCADE,
   expires_at timestamptz NOT NULL
 );
+DO $$
+DECLARE
+  fk record;
+BEGIN
+  FOR fk IN SELECT * FROM (VALUES
+      ('platform_accounts', 'platform_accounts_created_by_fkey', 'created_by', 'SET NULL'),
+      ('cameras', 'cameras_created_by_fkey', 'created_by', 'SET NULL'),
+      ('platform_sessions', 'platform_sessions_username_fkey', 'username', 'CASCADE')
+    ) AS references_to_accounts(table_name, constraint_name, column_name, delete_action)
+  LOOP
+    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = to_regclass(fk.table_name)
+       AND conname = fk.constraint_name AND confupdtype <> 'c') THEN
+      EXECUTE format('ALTER TABLE %I DROP CONSTRAINT %I, ADD CONSTRAINT %I FOREIGN KEY (%I)
+        REFERENCES platform_accounts(username) ON UPDATE CASCADE ON DELETE %s',
+        fk.table_name, fk.constraint_name, fk.constraint_name, fk.column_name, fk.delete_action);
+    END IF;
+  END LOOP;
+END $$;
+CREATE TABLE IF NOT EXISTS model_grants (
+  username text NOT NULL REFERENCES platform_accounts(username) ON UPDATE CASCADE ON DELETE CASCADE,
+  model_id text NOT NULL REFERENCES models(id) ON DELETE CASCADE,
+  PRIMARY KEY (username, model_id)
+);
+ALTER TABLE cameras ADD COLUMN IF NOT EXISTS detection_tools text[];
+ALTER TABLE cameras ADD COLUMN IF NOT EXISTS configured_by text REFERENCES platform_accounts(username) ON UPDATE CASCADE ON DELETE RESTRICT;
+ALTER TABLE cameras ADD COLUMN IF NOT EXISTS sample_ms integer CHECK (sample_ms BETWEEN 100 AND 5000);
+CREATE OR REPLACE FUNCTION model_allowed(actor text, selected text) RETURNS boolean LANGUAGE sql STABLE AS $$
+ SELECT EXISTS(SELECT 1 FROM platform_accounts WHERE username=actor AND role='Owner')
+ OR EXISTS(SELECT 1 FROM model_grants WHERE username=actor AND model_id=selected);
+$$;
 CREATE TABLE IF NOT EXISTS platform_model (
   singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
   model_id text NOT NULL REFERENCES models(id)

@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <deque>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <random>
@@ -53,13 +54,14 @@ class Detector {
     Ort::Session session_{nullptr};
     std::string input_, output_;
     Ort::MemoryInfo memory_ = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
-    bool yolo11_, decoded_;
+    bool yolo11_, decoded_, coco_;
     int height_{640}, width_{640};
     std::vector<std::array<int, 3>> grid_;
 
 public:
     Detector(const std::string& filename, const std::string& format, bool decoded)
-        : yolo11_(format == "yolo11"), decoded_(decoded) {
+        : yolo11_(format == "yolo11" || format == "coco"), decoded_(decoded), coco_(format == "coco") {
+        if (format == "monitor" || format == "motion" || format == "online") return;
         if (!yolo11_ && format != "yolox") throw std::runtime_error("MODEL_FORMAT must be yolo11 or yolox");
         Ort::SessionOptions options;
         const auto threads = std::stoi(setting("INFERENCE_THREADS", "2"));
@@ -119,25 +121,30 @@ public:
         if (dimensions.size() != 3 || dimensions[0] != 1 ||
             info.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT)
             throw std::runtime_error("expected a float32 detection tensor");
-        if (yolo11_ && (dimensions[1] != 12 || dimensions[2] <= 0))
-            throw std::runtime_error("expected finalboss YOLO11 output [1, 12, anchors]");
+        if (yolo11_ && (dimensions[1] != (coco_ ? 84 : 12) || dimensions[2] <= 0))
+            throw std::runtime_error("unexpected YOLO class count or anchor dimension");
         if (!yolo11_ && (dimensions[1] <= 0 || dimensions[2] != 8 ||
             (!decoded_ && dimensions[1] != static_cast<int64_t>(grid_.size()))))
             throw std::runtime_error("expected YOLOX output [1, anchors, 8]");
         const auto anchors = yolo11_ ? dimensions[2] : dimensions[1];
         const auto* values = predictions.front().GetTensorData<float>();
-        std::array<std::vector<cv::Rect>, 3> boxes;
-        std::array<std::vector<float>, 3> scores;
+        std::array<std::vector<cv::Rect>, 5> boxes;
+        std::array<std::vector<float>, 5> scores;
         // finalboss class order follows the original checkpoint metadata.
         constexpr std::array<int, 8> finalbossCategories{1, 1, 1, 0, 1, 2, 1, 1};
         for (int64_t i = 0; i < anchors; ++i) {
             const auto at = [&](int channel) { return values[yolo11_ ? channel * anchors + i : i * 8 + channel]; };
-            const int classes = yolo11_ ? 8 : 3;
+            const int classes = coco_ ? 80 : yolo11_ ? 8 : 3;
             const int firstClass = yolo11_ ? 4 : 5;
             int best = 0;
             for (int j = 1; j < classes; ++j)
                 if (at(firstClass + j) > at(firstClass + best)) best = j;
-            const int category = yolo11_ ? finalbossCategories[best] : best;
+            int category = best;
+            if (coco_) {
+                if (best == 2) category = 3;
+                else if (best == 1 || best == 3 || best == 5 || best == 7) category = 4;
+                else if (best != 0) continue;
+            } else if (yolo11_) category = finalbossCategories[best];
             const float confidence = (yolo11_ ? 1.0f : at(4)) * at(firstClass + best);
             if (!std::isfinite(confidence) || confidence < 0.35f) continue;
             float x = at(0), y = at(1), w = at(2), h = at(3);
@@ -157,7 +164,7 @@ public:
             scores[category].push_back(confidence);
         }
         std::vector<Detection> selected;
-        for (int category = 0; category < 3; ++category) {
+        for (int category = 0; category < static_cast<int>(boxes.size()); ++category) {
             std::vector<int> keep;
             cv::dnn::NMSBoxes(boxes[category], scores[category], 0.35f, 0.45f, keep);
             for (int index : keep) selected.push_back({boxes[category][index], category});
@@ -278,18 +285,37 @@ void drawEvidenceBox(cv::Mat& image, const cv::Rect& box, const char* label, con
                 cv::Scalar(255, 255, 255), 1, cv::LINE_AA);
 }
 
-std::vector<unsigned char> encodeEvidence(const cv::Mat& frame, const cv::Rect& person,
-                                          const std::array<const Detection*, 2>& ppe) {
+struct PersonEvidence {
+    cv::Rect box;
+    std::array<const Detection*, 2> ppe;
+};
+
+struct FrameEvidence {
+    std::vector<PersonEvidence> people;
+    uint32_t compliant = 0;
+    bool newlyConfirmed = false;
+    std::array<bool, 2> confirmedMissing{};
+
+    const char* violation() const {
+        if (confirmedMissing[0] && confirmedMissing[1]) return "Missing hard hat and vest";
+        return confirmedMissing[0] ? "Missing hard hat" : "Missing safety vest";
+    }
+};
+
+std::vector<unsigned char> encodeEvidence(const cv::Mat& frame, const FrameEvidence& evidence) {
     cv::Mat image = frame.clone();
     const cv::Scalar teal(109, 105, 0), red(65, 44, 173);
-    if (ppe[1]) drawEvidenceBox(image, ppe[1]->box, "Safety vest", teal);
-    if (ppe[0]) drawEvidenceBox(image, ppe[0]->box, "Hard hat", teal);
-    const char* label = ppe[0] ? "Missing safety vest" :
-        ppe[1] ? "Missing hard hat" : "Missing hard hat and vest";
-    drawEvidenceBox(image, person, label, red);
+    for (const auto& [person, ppe] : evidence.people) {
+        if (ppe[1]) drawEvidenceBox(image, ppe[1]->box, "Safety vest", teal);
+        if (ppe[0]) drawEvidenceBox(image, ppe[0]->box, "Hard hat", teal);
+        const bool compliant = ppe[0] && ppe[1];
+        const char* label = compliant ? "PPE compliant" : ppe[0] ? "Missing safety vest" :
+            ppe[1] ? "Missing hard hat" : "Missing hard hat and vest";
+        drawEvidenceBox(image, person, label, compliant ? teal : red);
+    }
     std::vector<unsigned char> jpeg;
     if (!cv::imencode(".jpg", image, jpeg, {cv::IMWRITE_JPEG_QUALITY, 88}))
-        throw std::runtime_error("could not encode incident snapshot");
+        throw std::runtime_error("incident snapshot JPEG encoding failed");
     return jpeg;
 }
 
@@ -334,15 +360,53 @@ public:
         }
     }
 
-    void observe(uint32_t workers, uint32_t compliant) {
+    events::DetectorObjects detectOnline(const cv::Mat& frame) {
+        std::vector<unsigned char> jpeg;
+        if (!cv::imencode(".jpg", frame, jpeg)) throw std::runtime_error("online detector JPEG encode failed");
+        events::DetectorImage request;
+        request.set_camera_id(camera_);
+        request.set_jpeg(jpeg.data(), jpeg.size());
+        grpc::ClientContext ctx;
+        ctx.set_deadline(std::chrono::system_clock::now() + 10s);
+        events::DetectorObjects result;
+        auto status = stub_->DetectOnline(&ctx, request, &result);
+        if (!status.ok()) throw std::runtime_error("online inference: " + status.error_message());
+        return result;
+    }
+
+    void observe(const cv::Mat& image, const FrameEvidence& evidence, const events::DetectorObjects& objects = {}) {
         grpc::ClientContext context;
         context.set_deadline(std::chrono::system_clock::now() + 700ms);
         events::FrameObservation frame;
         frame.set_id(id());
         frame.set_camera_id(camera_);
         frame.set_timestamp_ms(timestamp());
-        frame.set_workers(workers);
-        frame.set_compliant(compliant);
+        frame.set_workers(evidence.people.size());
+        frame.set_compliant(evidence.compliant);
+        std::vector<unsigned char> preview;
+        try {
+            if (cv::imencode(".jpg", image, preview, {cv::IMWRITE_JPEG_QUALITY, 65}) && preview.size() <= 512 * 1024) {
+                frame.set_preview_jpeg(preview.data(), preview.size());
+                *frame.mutable_objects() = objects.boxes();
+                for (const auto& [person, ppe] : evidence.people) {
+                    if (frame.people_size() == 200) break;
+                    const auto bounds = person & cv::Rect(0, 0, image.cols, image.rows);
+                    if (bounds.empty()) continue;
+                    auto* box = frame.add_people();
+                    box->set_x(bounds.x);
+                    box->set_y(bounds.y);
+                    box->set_width(bounds.width);
+                    box->set_height(bounds.height);
+                    box->set_hard_hat(ppe[0] != nullptr);
+                    box->set_safety_vest(ppe[1] != nullptr);
+                }
+            } else {
+                std::osyncstream(std::cerr) << "worker " << camera_ << ": detection preview JPEG unavailable\n";
+            }
+        } catch (const cv::Exception& error) {
+            std::osyncstream(std::cerr) << "worker " << camera_ << ": detection preview encode failed: "
+                                        << error.what() << '\n';
+        }
         events::Receipt receipt;
         const auto status = stub_->ObserveFrame(&context, frame, &receipt);
         if (!status.ok())
@@ -351,11 +415,136 @@ public:
     }
 };
 
+FrameEvidence assessFrame(const std::vector<Detection>& detections, std::vector<Track>& tracks,
+                          Clock::time_point now, std::chrono::milliseconds interval) {
+    FrameEvidence evidence;
+    std::erase_if(tracks, [now, interval](const Track& track) { return now - track.seen > std::max(2500ms, interval * 3); });
+    for (auto& track : tracks) track.matched = false;
+    for (const auto& detection : detections) {
+        if (detection.category != 0) continue;
+        Track* best = nullptr;
+        double score = 0.25;
+        for (auto& track : tracks) {
+            const double iou = overlap(track.box, detection.box);
+            if (!track.matched && iou > score) { best = &track; score = iou; }
+        }
+        if (!best) best = &tracks.emplace_back(Track{detection.box, now});
+        best->box = detection.box;
+        best->seen = now;
+        best->matched = true;
+        const std::array<const Detection*, 2> ppe{
+            findPPE(detections, detection.box, 1), findPPE(detections, detection.box, 2),
+        };
+        evidence.people.push_back({detection.box, ppe});
+        for (int item = 0; item < 2; ++item) {
+            if (ppe[item]) {
+                best->missing[item] = 0;
+                best->reported[item] = false;
+                continue;
+            }
+            best->missing[item] = std::min(3, best->missing[item] + 1);
+            if (best->missing[item] < 3) continue;
+            evidence.confirmedMissing[item] = true;
+            evidence.newlyConfirmed |= !best->reported[item];
+            best->reported[item] = true;
+        }
+        if (ppe[0] && ppe[1]) ++evidence.compliant;
+    }
+    return evidence;
+}
+
+void checkEvidence() {
+    const cv::Mat frame(240, 1000, CV_8UC3, cv::Scalar(28, 28, 28));
+    std::vector<Detection> detections;
+    for (int index = 0; index < 5; ++index)
+        detections.push_back({{10 + index * 200, 50, 155, 150}, 0});
+    detections.push_back({{25, 52, 35, 20}, 1});
+    detections.push_back({{25, 96, 90, 45}, 2});
+    std::vector<Track> tracks;
+    const auto start = Clock::now();
+    int snapshots = 0;
+    for (int index = 0; index < 8; ++index) {
+        const auto evidence = assessFrame(detections, tracks, start + index * 500ms, 500ms);
+        if (evidence.people.size() != 5 || evidence.compliant != 1 || evidence.newlyConfirmed != (index == 2))
+            throw std::runtime_error("evidence check: expected five people and one confirmed incident on frame three");
+        if (!evidence.newlyConfirmed) continue;
+        ++snapshots;
+        if (!evidence.confirmedMissing[0] || !evidence.confirmedMissing[1])
+            throw std::runtime_error("evidence check: grouped incident must include both missing PPE categories");
+        const auto jpeg = cv::imdecode(encodeEvidence(frame, evidence), cv::IMREAD_COLOR);
+        if (jpeg.size() != frame.size())
+            throw std::runtime_error("evidence check: invalid full-frame JPEG");
+        for (int person = 0; person < 5; ++person) {
+            const auto pixel = jpeg.at<cv::Vec3b>(130, detections[person].box.x + detections[person].box.width - 1);
+            const bool annotated = person == 0 ? pixel[0] > pixel[2] + 30 : pixel[2] > pixel[0] + 30;
+            if (!annotated)
+                throw std::runtime_error("evidence check: missing person annotation at index " + std::to_string(person));
+        }
+    }
+    std::cout << "Evidence check passed: five people annotated in " << snapshots
+              << " JPEG; unchanged violations did not repeat.\n";
+}
+
+const std::array<std::string, 6> toolNames{"Person","Hard hat","Safety vest","Car","Vehicle","Motion"};
+
+std::vector<Detection> motionBoxes(const cv::Mat& frame, cv::Mat& previous) {
+    cv::Mat gray, diff;
+    cv::cvtColor(frame, gray, cv::COLOR_BGR2GRAY);
+    cv::GaussianBlur(gray, gray, {9,9}, 0);
+    if (!previous.empty()) cv::absdiff(gray, previous, diff);
+    previous = gray;
+    if (diff.empty()) return {};
+    cv::threshold(diff, diff, 25, 255, cv::THRESH_BINARY);
+    cv::dilate(diff, diff, cv::Mat(), {-1,-1}, 2);
+    std::vector<std::vector<cv::Point>> contours;
+    cv::findContours(diff, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
+    std::vector<Detection> boxes;
+    for (const auto& contour : contours)
+        if (cv::contourArea(contour) >= frame.total() * 0.002)
+            boxes.push_back({cv::boundingRect(contour), 5});
+    return boxes;
+}
+
+events::DetectorObjects selectObjects(const std::vector<Detection>& detections, const std::string& tools) {
+    events::DetectorObjects result;
+    for (const auto& detection : detections) {
+        auto label = toolNames.at(detection.category);
+        if (label == "Car" && tools.find(",Car,") == std::string::npos) label = "Vehicle";
+        if (tools.find("," + label + ",") == std::string::npos) continue;
+        auto* box = result.add_boxes();
+        box->set_label(label);
+        box->set_x(detection.box.x); box->set_y(detection.box.y);
+        box->set_width(detection.box.width); box->set_height(detection.box.height);
+        if (result.boxes_size() == 200) break;
+    }
+    return result;
+}
+
+void checkTools() {
+    cv::Mat previous, still(200,200,CV_8UC3, cv::Scalar(0,0,0));
+    if (!motionBoxes(still, previous).empty() || !motionBoxes(still, previous).empty())
+        throw std::runtime_error("motion check: unexpected stationary detection");
+    cv::rectangle(still,{20,20,60,60},{255,255,255},cv::FILLED);
+    if (selectObjects(motionBoxes(still,previous),",Motion,").boxes_size() != 1)
+        throw std::runtime_error("motion check: missing moving region");
+    std::vector<Detection> fixture{{{2,3,10,10},0},{{20,30,10,10},3},{{40,50,10,10},4}};
+    if (selectObjects(fixture,",Car,").boxes_size()!=1 || selectObjects(fixture,",Vehicle,").boxes_size()!=2
+        || selectObjects(fixture,",Hard hat,").boxes_size()!=0)
+        throw std::runtime_error("tool check: unexpected class mapping");
+    std::cout << "Motion, Car and Vehicle tool checks passed\n";
+}
+
 void process(Detector& detector, std::mutex& inference, Reporter& reporter,
              const std::string& stream, std::chrono::milliseconds interval, int maxRate) {
     Pipeline pipeline;
     open(pipeline, stream, maxRate);
     std::vector<Track> tracks;
+    const auto format = setting("MODEL_FORMAT","yolox");
+    const auto tools = "," + setting("DETECTION_TOOLS","Person,Hard hat,Safety vest") + ",";
+    const bool ppe = (format == "yolox" || format == "yolo11") && tools.find(",Person,") != std::string::npos
+        && tools.find(",Hard hat,") != std::string::npos && tools.find(",Safety vest,") != std::string::npos;
+    cv::Mat previous;
+    std::map<std::string, int> missingSamples;
     auto next = Clock::now(), nextObservation = next;
     while (!stopping) {
         const cv::Mat frame = readFrame(pipeline.sink);
@@ -364,48 +553,46 @@ void process(Detector& detector, std::mutex& inference, Reporter& reporter,
         if (now < next) continue;
         next = now + interval;
         std::vector<Detection> detections;
-        {
+        events::DetectorObjects objects;
+        if (format == "motion") detections = motionBoxes(frame, previous);
+        else if (format == "online") objects = reporter.detectOnline(frame);
+        else if (format != "monitor") {
             const std::lock_guard lock(inference);
             if (stopping) return;
             detections = detector.detect(frame);
         }
-        std::erase_if(tracks, [now, interval](const Track& track) { return now - track.seen > std::max(2500ms, interval * 3); });
-        for (auto& track : tracks) track.matched = false;
-        uint32_t workers = 0, compliant = 0;
-        for (const auto& detection : detections) {
-            if (detection.category != 0) continue;
-            ++workers;
-            Track* best = nullptr;
-            double score = 0.25;
-            for (auto& track : tracks) {
-                const double iou = overlap(track.box, detection.box);
-                if (!track.matched && iou > score) { best = &track; score = iou; }
+        FrameEvidence evidence;
+        if (ppe) evidence = assessFrame(detections, tracks, now, interval);
+        else {
+            if (format != "online") objects = selectObjects(detections, tools);
+            std::vector<std::string> present, appeared;
+            for (const auto& box : objects.boxes()) {
+                if (std::find(present.begin(), present.end(), box.label()) != present.end()) continue;
+                present.push_back(box.label());
+                if (!missingSamples.contains(box.label()) || missingSamples[box.label()] >= 3)
+                    appeared.push_back(box.label());
+                missingSamples[box.label()] = 0;
             }
-            if (!best) best = &tracks.emplace_back(Track{detection.box, now});
-            best->box = detection.box;
-            best->seen = now;
-            best->matched = true;
-            const std::array<const Detection*, 2> ppe{
-                findPPE(detections, detection.box, 1), findPPE(detections, detection.box, 2),
-            };
-            std::vector<unsigned char> jpeg;
-            for (int item = 0; item < 2; ++item) {
-                if (ppe[item]) {
-                    best->missing[item] = 0;
-                    best->reported[item] = false;
-                    continue;
+            for (auto& [label, count] : missingSamples)
+                if (std::find(present.begin(), present.end(), label) == present.end()) count = std::min(3, count + 1);
+            if (!appeared.empty()) {
+                cv::Mat annotated = frame.clone();
+                for (const auto& box : objects.boxes()) {
+                    drawEvidenceBox(annotated, cv::Rect(box.x(),box.y(),box.width(),box.height()), box.label().c_str(), {109,105,0});
                 }
-                best->missing[item] = std::min(3, best->missing[item] + 1);
-                if (best->missing[item] < 3 || best->reported[item]) continue;
-                if (jpeg.empty()) jpeg = encodeEvidence(frame, detection.box, ppe);
-                reporter.enqueue(item == 0 ? "Missing hard hat" : "Missing safety vest",
-                                 item == 0 ? "High" : "Medium", jpeg);
-                best->reported[item] = true;
+                std::vector<unsigned char> jpeg;
+                std::sort(appeared.begin(), appeared.end());
+                std::string event = appeared.front();
+                for (size_t i = 1; i < appeared.size(); ++i) event += ", " + appeared[i];
+                if (cv::imencode(".jpg", annotated, jpeg))
+                    reporter.enqueue((event + " detected").c_str(), "Low", jpeg);
             }
-            if (ppe[0] && ppe[1]) ++compliant;
         }
+        if (evidence.newlyConfirmed)
+            reporter.enqueue(evidence.violation(), evidence.confirmedMissing[0] ? "High" : "Medium",
+                             encodeEvidence(frame, evidence));
         if (now >= nextObservation) {
-            reporter.observe(workers, compliant);
+            reporter.observe(frame, evidence, objects);
             nextObservation = now + 5s;
         }
         reporter.flush();
@@ -458,6 +645,11 @@ int main(int argc, char** argv) {
     std::signal(SIGTERM, [](int) { stopping = 1; });
     gst_init(nullptr, nullptr);
     try {
+        if (argc == 2 && std::string(argv[1]) == "--check-evidence") {
+            checkEvidence();
+            checkTools();
+            return EXIT_SUCCESS;
+        }
         const auto cameras = cameraInputs();
         if (cameras.size() > 1) cv::setNumThreads(1);
         const auto interval = std::chrono::milliseconds(std::stoi(setting("FRAME_INTERVAL_MS", "500")));

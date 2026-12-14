@@ -29,6 +29,10 @@ services:
       BOOTSTRAP_CAMERA_ID: ${CAMERA_ID:-CAM-01}
       BOOTSTRAP_MEDIA_PATH: site
       MODEL_FORMAT: ${MODEL_FORMAT:-yolox}
+      DETECTOR_API_URL: ${DETECTOR_API_URL:-}
+      DETECTOR_API_CLASSES: ${DETECTOR_API_CLASSES:-Person,Car,Vehicle}
+      DETECTOR_API_KEY: ${DETECTOR_API_KEY:-}
+      DETECTOR_API_HOST: ${DETECTOR_API_HOST:-}
       MODEL_VERSION: ${MODEL_VERSION:-1}
       MODEL_PATH: ${MODEL_PATH:-}
       PLATFORM_ADMIN_PASSWORD: ${PLATFORM_ADMIN_PASSWORD:-}
@@ -59,6 +63,7 @@ services:
     environment:
       CAMERA_ID: ${CAMERA_ID:-CAM-01}
       STREAM_URL: rtsp://mediamtx:8554/site
+      WORKER_CAMERAS_URL: http://backend:8080/internal/worker/cameras
       WORKER_MODEL_URL: http://backend:8080/internal/worker/model
       INGEST_ADDRESS: backend:9090
       MODEL_PATH: ${MODEL_PATH:-/models/ppe.onnx}

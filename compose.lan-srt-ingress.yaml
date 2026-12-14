@@ -1,0 +1,11 @@
+services:
+  unit-ingress:
+    environment:
+      MTX_SRT: "yes"
+      MTX_SRTADDRESS: ":8890"
+      MTX_PATHDEFAULTS_SRTPUBLISHPASSPHRASE: ${UNIT_SRT_PASSPHRASE:?Set a 10 to 79 character SRT media passphrase}
+    ports:
+      - "${UNIT_PUBLISH_BIND:?Set the camera-facing LAN interface IP}:${UNIT_SRT_PORT:-8890}:8890/udp"
+  unit-gate:
+    environment:
+      UNIT_ALLOW_SRT: "true"

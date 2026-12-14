@@ -4,6 +4,7 @@ import argparse
 from getpass import getpass
 from http.cookiejar import CookieJar
 import json
+import os
 from secrets import token_hex
 from urllib.error import HTTPError
 from urllib.request import HTTPCookieProcessor, Request, build_opener
@@ -23,6 +24,8 @@ def client(base):
         with response:
             if response.code != expected:
                 raise AssertionError(f"{method} {path}: expected {expected}, got {response.code}")
+            if response.headers.get_content_type() == "image/jpeg":
+                return response.read()
             if response.headers.get_content_type() == "application/json":
                 return json.load(response)
         return None
@@ -36,7 +39,7 @@ def main():
     parser.add_argument("--alternate-model", choices=("ppe-yolo11", "ppe-yolox"))
     options = parser.parse_args()
     base = options.url.rstrip("/")
-    anonymous, admin, user = (client(base) for _ in range(3))
+    anonymous, admin, user, scoped_admin, managed_user = (client(base) for _ in range(5))
     credentials = {"username": "role-test-" + token_hex(6), "password": token_hex(16)}
 
     anonymous("GET", "/api/v1/dashboard", 401)
@@ -44,13 +47,22 @@ def main():
     anonymous("POST", "/api/v1/accounts", 401, credentials)
     anonymous("PUT", "/api/v1/active-model", 401, {"modelId": "ppe-yolo11"})
     assert admin("POST", "/api/v1/login", 200, {
-        "username": "admin", "password": getpass("Platform Admin password: "),
-    })["role"] == "Admin"
-    assert admin("POST", "/api/v1/accounts", 201, credentials)["role"] == "User"
+        "username": "admin", "password": os.getenv("SITEGUARD_ROLE_TEST_PASSWORD") or getpass("Platform Owner password: "),
+    })["role"] == "Owner"
+    assert admin("POST", "/api/v1/accounts", 201, credentials)["features"] == []
     admin("POST", "/api/v1/accounts", 409, credentials)
     assert user("POST", "/api/v1/login", 200, credentials)["role"] == "User"
     assert user("GET", "/api/v1/session", 200)["role"] == "User"
-    user("GET", "/api/v1/dashboard", 200)
+    blank = user("GET", "/api/v1/dashboard", 200)
+    assert all(blank[key] == [] for key in ("cameras", "incidents", "models", "history"))
+    user("GET", "/live/site/index.m3u8", 403)
+    user("GET", "/api/v1/incidents/missing/image", 403)
+    user("PUT", "/api/v1/settings", 403, {})
+    grant_path = "/api/v1/accounts/" + credentials["username"] + "/features"
+    user("PUT", grant_path, 403, {"features": ["cameras"]})
+    admin("PUT", grant_path, 400, {"features": ["unknown"]})
+    admin("PUT", grant_path, 204, {"features": ["cameras"]})
+    assert user("GET", "/api/v1/session", 200)["features"] == ["cameras"]
     user("GET", "/api/v1/accounts", 403)
     denied = {"username": credentials["username"] + "-denied", "password": credentials["password"]}
     user("POST", "/api/v1/accounts", 403, denied)
@@ -67,6 +79,58 @@ def main():
     dashboard = user("GET", "/api/v1/dashboard", 200)
     assert next(row for row in dashboard["cameras"] if row["id"] == camera["id"])["modelId"] is None
     assert admin("PATCH", path, 200, {"modelId": selected})["modelId"] == selected
+    admin_credentials = {"username": "scope-admin-" + token_hex(6), "password": token_hex(16)}
+    managed_credentials = {"username": "scope-user-" + token_hex(6), "password": token_hex(16)}
+    assert admin("POST", "/api/v1/accounts", 201, {**admin_credentials, "role": "Admin"})["role"] == "Admin"
+    assert scoped_admin("POST", "/api/v1/login", 200, admin_credentials)["role"] == "Admin"
+    scoped_admin("POST", "/api/v1/accounts", 403, {**managed_credentials, "role": "Admin"})
+    scoped_admin("POST", "/api/v1/accounts", 201, managed_credentials)
+    assert [a["username"] for a in scoped_admin("GET", "/api/v1/accounts", 200)] == [managed_credentials["username"]]
+    scoped_admin("PUT", grant_path, 404, {"features": ["cameras"]})
+    scoped_admin("PUT", f"/api/v1/accounts/{managed_credentials['username']}/features", 204,
+                 {"features": ["cameras", "live", "incidents", "reports"]})
+    managed_user("POST", "/api/v1/login", 200, managed_credentials)
+    managed_camera = managed_user("POST", "/api/v1/cameras", 200, body)
+    managed_path = "/api/v1/cameras/" + managed_camera["id"]
+    assert {c["id"] for c in managed_user("GET", "/api/v1/dashboard", 200)["cameras"]} == {managed_camera["id"]}
+    assert {c["id"] for c in scoped_admin("GET", "/api/v1/dashboard", 200)["cameras"]} == {managed_camera["id"]}
+    assert {camera["id"], managed_camera["id"]} <= {c["id"] for c in admin("GET", "/api/v1/dashboard", 200)["cameras"]}
+    assert {c["id"] for c in user("GET", "/api/v1/dashboard", 200)["cameras"]} == {camera["id"]}
+    managed_user("PATCH", path, 404, {"status": "Maintenance"})
+    scoped_admin("PATCH", path, 404, {"status": "Maintenance"})
+    scoped_admin("PATCH", managed_path, 200, {"status": "Maintenance"})
+    managed_user("GET", "/live/site/index.m3u8", 403)
+    managed_user("GET", "/live/site/segment.mp4", 403)
+    rename_path = "/api/v1/account/username"
+    new_admin_name = admin_credentials["username"] + "-renamed"
+    rename_admin = {"username": new_admin_name, "currentPassword": admin_credentials["password"]}
+    anonymous("PUT", rename_path, 401, rename_admin)
+    scoped_admin("PUT", rename_path, 403, {**rename_admin, "currentPassword": token_hex(16)})
+    scoped_admin("PUT", rename_path, 409, {**rename_admin, "username": managed_credentials["username"]})
+    admin_second_session = client(base)
+    admin_second_session("POST", "/api/v1/login", 200, admin_credentials)
+    scoped_admin("PUT", rename_path, 204, rename_admin)
+    scoped_admin("GET", "/api/v1/session", 401)
+    admin_second_session("GET", "/api/v1/session", 401)
+    scoped_admin("POST", "/api/v1/login", 401, admin_credentials)
+    scoped_admin("POST", "/api/v1/login", 200, {**admin_credentials, "username": new_admin_name})
+    assert [a["username"] for a in scoped_admin("GET", "/api/v1/accounts", 200)] == [managed_credentials["username"]]
+    new_user_name = managed_credentials["username"] + "-renamed"
+    managed_user("PUT", rename_path, 204, {"username": new_user_name, "currentPassword": managed_credentials["password"]})
+    managed_user("POST", "/api/v1/login", 200, {**managed_credentials, "username": new_user_name})
+    assert {c["id"] for c in managed_user("GET", "/api/v1/dashboard", 200)["cameras"]} == {managed_camera["id"]}
+    assert {c["id"] for c in scoped_admin("GET", "/api/v1/dashboard", 200)["cameras"]} == {managed_camera["id"]}
+    assert [a["username"] for a in scoped_admin("GET", "/api/v1/accounts", 200)] == [new_user_name]
+    preferences = admin("GET", "/api/v1/dashboard", 200)["settings"]
+    changed = {**preferences, "siteName": "Settings verification", "emailAlerts": not preferences["emailAlerts"]}
+    try:
+        assert admin("PUT", "/api/v1/settings", 200, changed) == changed
+        assert admin("GET", "/api/v1/dashboard", 200)["settings"] == changed
+    finally:
+        admin("PUT", "/api/v1/settings", 200, preferences)
+    admin("PUT", grant_path, 204, {"features": []})
+    user("PATCH", path, 403, {"status": "Maintenance"})
+    assert user("GET", "/api/v1/session", 200)["features"] == []
     user("PUT", "/api/v1/active-model", 403, {"modelId": options.alternate_model or selected})
     assert selected == next(m["id"] for m in admin("GET", "/api/v1/dashboard", 200)["models"] if m["status"] == "Production")
     admin("PUT", "/api/v1/active-model", 400, {"modelId": "unknown"})
@@ -81,8 +145,18 @@ def main():
             )
         finally:
             admin("PUT", "/api/v1/active-model", 200, {"modelId": selected})
-    user("DELETE", "/api/v1/session", 204)
+    other_session = client(base)
+    other_session("POST", "/api/v1/login", 200, credentials)
+    new_password = token_hex(16)
+    password_path = "/api/v1/account/password"
+    anonymous("PUT", password_path, 401, {"currentPassword": credentials["password"], "newPassword": new_password})
+    user("PUT", password_path, 403, {"currentPassword": token_hex(16), "newPassword": new_password})
+    user("PUT", password_path, 204, {"currentPassword": credentials["password"], "newPassword": new_password})
+    other_session("GET", "/api/v1/session", 401)
     user("GET", "/api/v1/session", 401)
+    user("POST", "/api/v1/login", 401, credentials)
+    user("POST", "/api/v1/login", 200, {**credentials, "password": new_password})
+    user("DELETE", "/api/v1/session", 204)
     print("Platform role checks passed.")
 
 

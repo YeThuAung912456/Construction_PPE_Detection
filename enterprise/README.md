@@ -65,6 +65,31 @@ python -B enterprise/tests/check_direct_ingress.py --streams 1 --duration 10 --s
 
 Expect only a TCP 1935 host mapping, rejections for an invalid password and path, and successful HLS and PPE JPEG delivery for the authenticated publisher.
 
+## SRT cameras and recorder channels on a trusted LAN
+
+Use the optional SRT overlay for a camera or recorder that supports SRT caller mode, custom Stream ID credentials and H.264 in MPEG-TS. Register a unique Unit ID for each channel and save its issued publisher credential. Set `UNIT_PUBLISH_BIND` to the camera-facing host address and `UNIT_SRT_PASSPHRASE` to a separate random 10–79 character media passphrase in the root `.env`. The passphrase is shared by SRT publishers on this listener. Keep UDP 8890 on the trusted LAN because SRT Stream ID metadata can carry the publisher credential before media encryption starts.
+
+```powershell
+docker compose --env-file enterprise/.env -f enterprise/compose.yaml up --build -d
+$srt = @('--env-file', '.env', '--env-file', 'enterprise/.env', '-f', 'compose.yaml', '-f', 'compose.unit-id.yaml', '-f', 'compose.enterprise-ingress.yaml', '-f', 'compose.lan-srt-ingress.yaml', '--profile', 'inference')
+docker compose @srt config --quiet
+docker compose @srt up --build -d
+docker compose @srt port --protocol udp unit-ingress 8890
+```
+
+In the device settings use the SiteGuard hostname or LAN address, UDP port 8890 (or the configured host port), caller mode, and the media passphrase. For Stream ID enter `publish:CCTV-000001:CCTV-000001:<publisher-password>`, substituting the registered channel's Unit ID in both positions. Keep these values out of screenshots and support logs. The [MediaMTX 1.12.3 documentation](https://github.com/bluenviron/mediamtx/tree/v1.12.3#srt-clients) shows the Stream ID format.
+
+For repeatable verification, run from the repository root with Python, Docker Desktop, and `models/finalboss.onnx`.
+
+```powershell
+python -B -m unittest discover -s platform/streaming -p 'test_*.py'
+python -B enterprise/tests/check_direct_ingress.py --streams 1 --duration 10 --scene --transport srt --build
+docker compose @srt logs --tail 80 unit-ingress unit-gate mediamtx worker backend frontend
+docker compose --env-file enterprise/.env -f enterprise/compose.yaml logs --tail 80 api db
+```
+
+Expect UDP port 8890 to map to the camera-facing address. The automated check expects an incorrect credential and an incorrect Unit ID to be rejected and the authorized feed to produce worker observations, HLS and an annotated PPE JPEG. Inspect `unit-ingress` for listener or media handshake issues, `unit-gate` for SRT authorization and relay messages, `api` for registry verification, `mediamtx` and `frontend` for HLS, and `worker` and `backend` for observations and snapshots. Confirm firmware support separately on every device model.
+
 ## Site to Office over encrypted ingress
 
 Use this overlay for an Internet-reachable Office host and a camera or recorder that can **publish** H.264 outbound over RTSPS or RTMPS. Configure a public DNS hostname for the Office ingress, a certificate chain trusted by the device and valid for that hostname, and a firewall/NAT route to the selected Office TCP port. The device uses its assigned Unit ID and publisher credential. SiteGuard does not require the camera's IP in the registry. Use a separate Unit ID and credential for each recorder channel. Verify outbound publishing and the exact URL scheme on the physical device before deployment.

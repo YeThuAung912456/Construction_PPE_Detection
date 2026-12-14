@@ -252,12 +252,17 @@ export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         Camera: {
+            tools?: string[];
+            assignedTo?: string | null;
+            sampleMs?: number | null;
             id: string;
             name: string;
             zone: string;
             /** @enum {string} */
             status: "Online" | "Offline" | "Maintenance";
             posterUrl: string | null;
+            /** Format: date-time */
+            lastSeenAt?: string | null;
             streamUrl?: string | null;
             modelId: string | null;
         };

@@ -15,7 +15,12 @@ class IngressAuthorizationTest(unittest.TestCase):
 
         publish = dict(action="publish", user=unit, path=unit, password="publisher-secret")
         self.assertTrue(authorize(dict(publish, protocol="rtsp"), devices, verify, "relay-secret"))
-        self.assertFalse(authorize(dict(publish, protocol="rtmp"), devices, verify, "relay-secret"))
+        for protocol, flag in [("rtmp", "allow_rtmp"), ("srt", "allow_srt")]:
+            self.assertFalse(authorize(dict(publish, protocol=protocol), devices, verify, "relay-secret"))
+            self.check_disabled_and_invalid_publishers(protocol, flag, publish, devices, verify)
+
+    def check_disabled_and_invalid_publishers(self, protocol, flag, publish, devices, verify):
+        unit = publish["path"]
         for changes, allowed in [
             ({}, True),
             ({"password": "wrong"}, False),
@@ -26,15 +31,16 @@ class IngressAuthorizationTest(unittest.TestCase):
             ({"path": []}, False),
         ]:
             with self.subTest(changes=changes):
-                request = dict(publish, protocol="rtmp") | changes
-                self.assertEqual(authorize(request, devices, verify, "relay-secret", allow_rtmp=True), allowed)
+                request = dict(publish, protocol=protocol) | changes
+                self.assertEqual(authorize(request, devices, verify, "relay-secret", **{flag: True}), allowed)
 
     def test_only_the_private_rtsp_reader_can_read_ingress(self):
         unit = "CCTV-000001"
         request = dict(action="read", path=unit, user="unit-gate", password="relay-secret")
-        for protocol, expected in [("rtsp", True), ("rtmp", False), ("hls", False)]:
+        for protocol, expected in [("rtsp", True), ("rtmp", False), ("srt", False), ("hls", False)]:
             self.assertEqual(
-                authorize(dict(request, protocol=protocol), {unit}, lambda *_: True, "relay-secret", True),
+                authorize(dict(request, protocol=protocol), {unit}, lambda *_: True, "relay-secret",
+                          allow_rtmp=True, allow_srt=True),
                 expected,
             )
 
