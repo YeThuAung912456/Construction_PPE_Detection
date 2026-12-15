@@ -3,15 +3,19 @@
 | Operation | Owner | Admin | User |
 | --- | --- | --- | --- |
 | Create accounts in Settings | Admin and User | User | No |
-| Assign navigation features | Any User | Managed Users | No |
+| Use operational pages and General settings | Yes | Yes | Yes |
 | Grant or revoke model access | Any Admin or User | No | No |
 | Assign a registered CCTV to an account | Yes | No | No |
-| Configure camera detection | All cameras and installed models | Visible cameras and granted models | Visible cameras and granted models with Settings access |
+| Configure camera detection | All cameras and installed models | Visible cameras and granted models | Visible cameras and granted models |
 | Change personal credentials | Yes | Yes | Yes |
 
 Admins see their cameras and the cameras of Users they created. Users see cameras they created or received from the Owner. Incident images, live media and detection overlays use the same camera scope. New managed accounts start without model grants. A camera has one shared detection configuration. The worker checks the configuring account's camera scope and model grant on refresh. The legacy active-model endpoint sets the default for future bootstrap cameras and requires Owner access.
 
-Open **Settings → Accounts** to create accounts or grant User features. Open **Settings → Model permissions** as Owner to grant models. The personal sidebar menu contains Account settings, Help and Sign out. See the [camera AI guide](CAMERA_AI.md) for setup, supported formats and repeatable end-to-end checks.
+Open **Settings → Accounts** to create accounts. Open **Settings → Model permissions** as Owner to grant models. The personal sidebar menu contains Account settings, Help and Sign out. See the [camera AI guide](CAMERA_AI.md) for setup, supported formats and repeatable end-to-end checks.
+
+### Verify User access
+
+Run the Edge fixture check in the [dashboard README](../frontend/dashboard/README.md) and the disposable Compose and Python checks in the [camera AI guide](CAMERA_AI.md). A User with an empty legacy feature list can open operational pages, edit settings and manage cameras in their scope. Direct requests to create accounts return HTTP 403. Camera detection rejects a model without an Owner grant and accepts a granted model with compatible tools. Inspect the browser Network panel and run `docker compose -p siteguard logs --tail 80 frontend backend` for API failures. Look for `operation=create_account` or `operation=configureDetection` in access failures.
 
 ### Promote an existing sole Platform account
 

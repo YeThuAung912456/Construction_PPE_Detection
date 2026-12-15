@@ -15,7 +15,7 @@ import gi
 gi.require_version("Gst", "1.0")
 from gi.repository import Gst
 
-from publisher_auth import READER, authorize, registry_verifier
+from publisher_auth import READER, REGISTRY_STREAM, authorize, discover_streams, registry_verifier
 from unit_id import IdentityError, IdentityMissing, MAX_ACCESS_UNIT, UNIT_ID, validate_unit_id
 
 SCHEMA_UUID = UUID("5db432d0-4cd9-48c6-ae98-0000014c312b")
@@ -23,7 +23,7 @@ GATE_TTL = 15
 INPUT_FORMAT = "video/x-h264,stream-format=byte-stream,alignment=au"
 
 
-def auth_handler(devices, verify_publisher, reader_password, allow_rtmp, allow_srt):
+def auth_handler(active_devices, verify_publisher, reader_password, allow_rtmp, allow_srt):
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             try:
@@ -32,7 +32,7 @@ def auth_handler(devices, verify_publisher, reader_password, allow_rtmp, allow_s
                     raise ValueError
                 request = json.loads(self.rfile.read(length))
                 allowed = authorize(
-                    request, devices, verify_publisher,
+                    request, active_devices(), verify_publisher,
                     reader_password, allow_rtmp=allow_rtmp, allow_srt=allow_srt,
                 )
                 if not allowed and isinstance(request, dict) and request.get("protocol") == "srt":
@@ -138,9 +138,13 @@ def run_relay(device, reader_password, stop, require_sei):
 
 def main():
     devices = (os.getenv("UNIT_IDS") or os.environ["UNIT_ID"]).split(",")
-    if len(devices) > 16 or len(set(devices)) != len(devices) or not all(UNIT_ID.fullmatch(device) for device in devices):
-        raise SystemExit("unit-gate configuration: set up to 16 distinct CCTV-000000 Unit IDs.")
+    channel_paths = [device for device in devices if REGISTRY_STREAM.fullmatch(device)]
+    if len(devices) > 16 or len(set(devices)) != len(devices) or not all(
+        UNIT_ID.fullmatch(device) or device in channel_paths for device in devices
+    ):
+        raise SystemExit("unit-gate configuration: set up to 16 distinct legacy Unit IDs or Registry stream IDs.")
     registry_url = os.getenv("UNIT_REGISTRY_VERIFY_URL")
+    discovery_url = os.getenv("UNIT_REGISTRY_DISCOVERY_URL") if os.getenv("REGISTRY_AUTO_DISCOVERY") == "true" else None
     allow_rtmp = os.getenv("UNIT_ALLOW_RTMP") == "true"
     allow_srt = os.getenv("UNIT_ALLOW_SRT") == "true"
     if allow_rtmp and not registry_url:
@@ -148,6 +152,8 @@ def main():
     if allow_srt and not registry_url:
         raise SystemExit("unit-gate configuration: SRT requires the Enterprise registry.")
     identity_mode = os.getenv("UNIT_IDENTITY_MODE", "sei")
+    if (channel_paths or discovery_url) and (identity_mode != "registry" or not registry_url):
+        raise SystemExit("unit-gate configuration: CH stream IDs require Enterprise registry mode.")
     if identity_mode not in ("sei", "registry") or (not registry_url and (identity_mode == "registry" or len(devices) != 1)):
         raise SystemExit("unit-gate configuration: registry mode and multiple cameras require the Enterprise registry.")
     if registry_url:
@@ -165,20 +171,38 @@ def main():
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())
     Gst.init(None)
-    auth = ThreadingHTTPServer(("", 8081), auth_handler(set(devices), verify_publisher, reader_password, allow_rtmp, allow_srt))
+    active = set(devices)
+    auth = ThreadingHTTPServer(("", 8081), auth_handler(lambda: active, verify_publisher, reader_password, allow_rtmp, allow_srt))
     Thread(target=auth.serve_forever, daemon=True).start()
-    relays = [Thread(target=run_relay, args=(device, reader_password, stop, identity_mode == "sei")) for device in devices]
-    for thread in relays:
-        thread.start()
+    relays = {}
     try:
-        while not stop.wait(1):
-            if not all(thread.is_alive() for thread in relays):
+        while not stop.is_set():
+            if discovery_url:
+                try:
+                    active = discover_streams(discovery_url, token, devices)
+                except (OSError, ValueError) as error:
+                    print(f"unit-gate registry discovery: {type(error).__name__}; check Registry API and service token", flush=True)
+            for device in relays.keys() - active:
+                thread, halt = relays.pop(device)
+                halt.set()
+                thread.join()
+                print(f"unit-gate route={device} operation=relay_stop", flush=True)
+            for device in active - relays.keys():
+                halt = Event()
+                thread = Thread(target=run_relay, args=(device, reader_password, halt, identity_mode == "sei"))
+                relays[device] = thread, halt
+                thread.start()
+                print(f"unit-gate route={device} operation=relay_start", flush=True)
+            if not all(thread.is_alive() for thread, _ in relays.values()):
                 raise RuntimeError("unit-gate relay stopped unexpectedly")
+            stop.wait(3 if discovery_url else 1)
     finally:
         stop.set()
         auth.shutdown()
         auth.server_close()
-        for thread in relays:
+        for _, halt in relays.values():
+            halt.set()
+        for thread, _ in relays.values():
             thread.join()
 
 

@@ -2,11 +2,41 @@ import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 import unittest
+from unittest.mock import patch
 
-from publisher_auth import authorize, registry_verifier
+from publisher_auth import authorize, discover_streams, registry_verifier
 
 
 class IngressAuthorizationTest(unittest.TestCase):
+    def test_discovery_keeps_static_routes_and_takes_earliest_enabled_channels(self):
+        channels = ["CH-" + format(index, "032x") for index in range(16)]
+        with patch("publisher_auth.urlopen") as open_registry:
+            response = open_registry.return_value.__enter__.return_value
+            response.read.return_value = json.dumps([{"stream_id": channel} for channel in channels]).encode()
+            active = discover_streams("http://registry.test/internal/channels", "test-token", ["CCTV-000001"])
+            self.assertEqual(active, {"CCTV-000001", *channels[:15]})
+            request = open_registry.call_args.args[0]
+            self.assertEqual(request.get_header("Authorization"), "Bearer test-token")
+            response.read.return_value = b'[{"stream_id":"CCTV-000002"}]'
+            with self.assertRaises(ValueError):
+                discover_streams("http://registry.test/internal/channels", "test-token", ["CCTV-000001"])
+
+    def test_registered_channel_binds_transport_and_publisher_name(self):
+        stream = "CH-" + "1" * 32
+        request = dict(path=stream, user=stream, action="publish", protocol="rtmp", password="publisher-secret")
+        calls = []
+
+        def verify(*arguments):
+            calls.append(arguments)
+            return arguments == (stream, "publisher-secret", "rtmp")
+
+        self.assertFalse(authorize(request, {stream}, verify, "reader-secret"))
+        self.assertFalse(authorize({**request, "user": "100000001"}, {stream}, verify, "reader-secret", allow_rtmp=True))
+        self.assertEqual(calls, [])
+        self.assertTrue(authorize(request, {stream}, verify, "reader-secret", allow_rtmp=True))
+        self.assertFalse(authorize({**request, "protocol": "srt"}, {stream}, verify, "reader-secret", allow_srt=True))
+        self.assertEqual(calls[0], (stream, "publisher-secret", "rtmp"))
+
     def test_publisher_protocol_role_and_unit_are_bound_to_registry_credentials(self):
         unit = "CCTV-000001"
         devices = {unit, "CCTV-000002"}

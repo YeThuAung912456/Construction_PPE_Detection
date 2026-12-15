@@ -87,14 +87,15 @@ function CameraOverlay({ camera, zoneKey, timezone, expire }: {
           {showBoxes && frame.objects?.map((box, i) => <div key={'object-' + i} className="detection-box"
             style={{ left: (box.x ?? 0) / frame.width * 100 + '%', top: (box.y ?? 0) / frame.height * 100 + '%',
               width: box.width / frame.width * 100 + '%', height: box.height / frame.height * 100 + '%' }}>
-            {showLabels && <span>{box.label}</span>}
+            {showLabels && <span>{box.label}{box.track_id ? ' #' + box.track_id : ''}</span>}
           </div>)}
           {showBoxes && frame.people.map((person, index) => {
             const missing = [!person.hardHat && 'hard hat', !person.safetyVest && 'vest'].filter(Boolean);
             return <div key={index} className={missing.length ? 'detection-box detection-missing' : 'detection-box'}
               style={{ left: person.x / frame.width * 100 + '%', top: person.y / frame.height * 100 + '%',
                 width: person.width / frame.width * 100 + '%', height: person.height / frame.height * 100 + '%' }}>
-              {showLabels && <span>{missing.length ? 'Missing ' + missing.join(' and ') : 'PPE compliant'}</span>}
+              {showLabels && <span>{person.trackId ? '#' + person.trackId + ' · ' : ''}
+                {missing.length ? 'Missing ' + missing.join(' and ') : 'PPE compliant'}</span>}
             </div>;
           })}
         </div>

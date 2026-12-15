@@ -8,6 +8,6 @@ hls: no
 webrtc: no
 srt: no
 paths:
-  '~^CCTV-[0-9]{6}$':
+  '~^(CCTV-[0-9]{6}|CH-[0-9a-f]{32})$':
     source: publisher
     overridePublisher: no

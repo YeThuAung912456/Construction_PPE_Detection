@@ -5,14 +5,19 @@ header { display: flex; min-height: 72px; align-items: center; justify-content: 
 h1 { font-size: 2rem; margin: 24px 0 12px; }
 h2 { font-size: 1.2rem; margin: 0 0 12px; }
 section { margin: 16px 0; padding: 24px; background: white; border: 1px solid #cedae0; border-radius: 12px; }
-form, .credential { display: flex; align-items: end; flex-wrap: wrap; gap: 12px; }
+form { display: flex; align-items: end; flex-wrap: wrap; gap: 12px; }
 label { display: grid; gap: 6px; font-weight: 600; flex: 1; min-width: min(200px, 100%); }
-input, button { font: inherit; border-radius: 6px; padding: 8px 12px; min-height: 42px; box-sizing: border-box; }
-input { width: 100%; border: 1px solid #8da3af; background: white; color: inherit; }
+input, select, button { font: inherit; border-radius: 6px; padding: 8px 12px; min-height: 42px; box-sizing: border-box; }
+input, select { width: 100%; border: 1px solid #8da3af; background: white; color: inherit; }
 button { border: 1px solid #07544e; background: #07544e; color: white; cursor: pointer; font-weight: 600; }
 button.secondary { background: white; color: #07544e; }
 button:disabled { opacity: .6; cursor: wait; }
-.credential { margin-top: 16px; }
+.credential { display: grid; gap: 12px; }
+.credential h2, .credential p { margin: 0; }
+.credential button { justify-self: start; }
+details { margin-top: 12px; }
+details form { margin: 8px 0; }
+summary { cursor: pointer; }
 table { width: 100%; border-collapse: collapse; text-align: left; }
 th, td { padding: 10px 6px; border-bottom: 1px solid #dce5e8; overflow-wrap: anywhere; }
 p[role="alert"] { color: #9b2521; }

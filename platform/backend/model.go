@@ -29,6 +29,10 @@ func modelCatalog(defaultFormat string) map[string]inferenceModel {
 	configured := models[id]
 	configured.Path = env("MODEL_PATH", configured.Path)
 	models[id] = configured
+	tracked := models["ppe-yolo11"]
+	tracked.Name = "Finalboss YOLO11m + ByteTrack"
+	tracked.Format = "yolo11-bytetrack"
+	models["ppe-yolo11-bytetrack"] = tracked
 	return models
 }
 

@@ -35,7 +35,8 @@ import (
 var schema string
 
 const maxJPEG = 2 << 20
-const cameraJSON = `jsonb_build_object('id', id, 'name', name, 'zone', zone, 'modelId', model_id,
+const cameraJSON = `jsonb_build_object('id', id, 'name', name, 'zone', zone, 'customer', zone, 'group', location_group, 'modelId', model_id,
+ 'unitId', COALESCE(registry_unit_id, CASE WHEN id ~ '^CCTV-[0-9]{6}$' AND media_path = 'approved_' || id THEN id END),
  'assignedTo',created_by,'sampleMs',sample_ms,'tools', COALESCE(detection_tools,(SELECT classes FROM models WHERE models.id=model_id),'{}'::text[]), 'lastSeenAt', last_seen,
  'posterUrl', NULL, 'streamUrl', CASE WHEN media_path IS NOT NULL THEN '/live/' || media_path || '/index.m3u8' END,
  'status', CASE WHEN status = 'Online' AND (last_seen IS NULL OR last_seen < now() - interval '20 seconds') THEN 'Offline' ELSE status END)`
@@ -46,7 +47,7 @@ const settingsJSON = `jsonb_build_object('siteName', site_name, 'timezone', time
 
 var identifier = regexp.MustCompile(`^[A-Za-z0-9_-]{1,100}$`)
 var mediaPath = regexp.MustCompile(`^[A-Za-z0-9_-]{1,80}$`)
-var unitIDPattern = regexp.MustCompile(`^CCTV-[0-9]{6}$`)
+var unitIDPattern = regexp.MustCompile(`^(CCTV-[0-9]{6}|CH-[0-9a-f]{32})$`)
 
 type app struct {
 	events.UnimplementedEventIngestServer
@@ -54,6 +55,7 @@ type app struct {
 	imageDir        string
 	models          map[string]inferenceModel
 	workerCameras   map[string]string
+	dynamicCameras  sync.Map
 	detectionFrames sync.Map
 }
 
@@ -138,19 +140,22 @@ func run() error {
 		cameras = make(map[string]string)
 		for _, id := range strings.Split(ids, ",") {
 			if !unitIDPattern.MatchString(id) || cameras[id] != "" || len(cameras) == 16 {
-				return errors.New("BOOTSTRAP_UNIT_IDS must contain up to 16 distinct CCTV-000000 IDs")
+				return errors.New("BOOTSTRAP_UNIT_IDS must contain up to 16 distinct legacy Unit IDs or Registry stream IDs")
 			}
 			cameras[id] = "approved_" + id
 		}
 	}
-	for id, stream := range cameras {
-		name := id
-		if len(cameras) == 1 {
-			name = "Primary site camera"
+	if existing := os.Getenv("UNIFIED_EXISTING_CAMERA_ID"); existing != "" {
+		if !identifier.MatchString(existing) || cameras[existing] != "" {
+			return errors.New("UNIFIED_EXISTING_CAMERA_ID must be distinct from the ingress stream IDs")
 		}
+		cameras[existing] = "site"
+	}
+	for id, stream := range cameras {
 		if _, err := tx.Exec(startup, `INSERT INTO cameras (id,name,zone,model_id,media_path)
-   VALUES ($1,$4,'Construction zone',$3,$2)
-   ON CONFLICT (id) DO NOTHING`, id, stream, modelID, name); err != nil {
+   VALUES ($1,$1,'Unassigned',$3,$2)
+   ON CONFLICT (id) DO UPDATE SET media_path=EXCLUDED.media_path,registry_managed=false
+   WHERE cameras.registry_managed`, id, stream, modelID); err != nil {
 			return err
 		}
 	}
@@ -163,6 +168,10 @@ func run() error {
 	}
 
 	platform := &app{db: db, imageDir: imageDir, models: models, workerCameras: cameras}
+	go refreshRegistryMetadata(ctx, db, cameras)
+	if os.Getenv("REGISTRY_AUTO_DISCOVERY") == "true" {
+		go platform.discoverRegistryCameras(ctx)
+	}
 	listener, err := net.Listen("tcp", ":9090")
 	if err != nil {
 		return err
@@ -214,22 +223,23 @@ func (a *app) routes() http.Handler {
 	r.HandleFunc("PUT /api/v1/account/username", a.signedIn(a.changeUsername))
 	r.HandleFunc("GET /api/v1/accounts", a.signedIn(adminOnly("list_accounts", a.listAccounts)))
 	r.HandleFunc("POST /api/v1/accounts", a.signedIn(adminOnly("create_account", a.createAccount)))
-	r.HandleFunc("PUT /api/v1/accounts/{username}/features", a.signedIn(adminOnly("update_features", a.updateFeatures)))
 	r.HandleFunc("PUT /api/v1/active-model", a.signedIn(adminOnly("select_model", a.selectModel)))
 	r.HandleFunc("GET /api/v1/accounts/{username}/models", a.signedIn(a.modelGrants))
 	r.HandleFunc("PUT /api/v1/accounts/{username}/models", a.signedIn(a.modelGrants))
-	r.HandleFunc("PUT /api/v1/cameras/{id}/detection", a.signedIn(featureOnly("settings", a.configureDetection)))
+	r.HandleFunc("PUT /api/v1/cameras/{id}/detection", a.signedIn(a.configureDetection))
 	r.HandleFunc("PUT /api/v1/cameras/{id}/assignment", a.signedIn(a.assignCamera))
 	r.HandleFunc("GET /internal/worker/cameras", a.workerProfiles)
 	r.HandleFunc("GET /internal/worker/model", a.workerModel)
-	r.HandleFunc("GET /internal/session", a.signedIn(featureOnly("live", a.authorizeMedia)))
+	r.HandleFunc("GET /internal/session", a.signedIn(a.authorizeMedia))
 	r.HandleFunc("GET /api/v1/dashboard", a.signedIn(a.dashboard))
-	r.HandleFunc("GET /api/v1/cameras/{id}/detections", a.signedIn(featureOnly("live", a.detectionFrame)))
-	r.HandleFunc("POST /api/v1/cameras", a.signedIn(featureOnly("cameras", a.createCamera)))
-	r.HandleFunc("PATCH /api/v1/cameras/{id}", a.signedIn(featureOnly("cameras", a.patchCamera)))
-	r.HandleFunc("PATCH /api/v1/incidents/{id}", a.signedIn(featureOnly("incidents", a.patchIncident)))
-	r.HandleFunc("GET /api/v1/incidents/{id}/image", a.signedIn(featureOnly("incidents", a.image)))
-	r.HandleFunc("PUT /api/v1/settings", a.signedIn(featureOnly("settings", a.updateSettings)))
+	r.HandleFunc("GET /api/v1/cameras/{id}/detections", a.signedIn(a.detectionFrame))
+	r.HandleFunc("POST /api/v1/cameras", a.signedIn(a.createCamera))
+	r.HandleFunc("POST /api/v1/devices", a.signedIn(a.provisionDevice))
+	r.HandleFunc("POST /api/v1/cameras/{id}/publisher-credential", a.signedIn(a.rotateDeviceCredential))
+	r.HandleFunc("PATCH /api/v1/cameras/{id}", a.signedIn(a.patchCamera))
+	r.HandleFunc("PATCH /api/v1/incidents/{id}", a.signedIn(a.patchIncident))
+	r.HandleFunc("GET /api/v1/incidents/{id}/image", a.signedIn(a.image))
+	r.HandleFunc("PUT /api/v1/settings", a.signedIn(a.updateSettings))
 	return r
 }
 
@@ -256,10 +266,9 @@ func queryJSON(w http.ResponseWriter, row pgx.Row) {
 
 func (a *app) dashboard(w http.ResponseWriter, r *http.Request) {
 	user := currentAccount(r)
-	can := user.canUse
 	queryJSON(w, a.db.QueryRow(r.Context(), `
  WITH prefs AS (SELECT * FROM settings WHERE singleton LIMIT 1),
- visible_cameras AS (SELECT * FROM cameras WHERE camera_visible(created_by,$6,$7)),
+ visible_cameras AS (SELECT * FROM cameras WHERE camera_visible(created_by,$1,$2)),
  visible_incidents AS (SELECT i.* FROM incidents i JOIN visible_cameras c ON c.id=i.camera_id),
  samples AS (
   SELECT (observed_at AT TIME ZONE timezone)::date AS day, sum(workers) AS workers, sum(compliant) AS compliant
@@ -276,17 +285,13 @@ func (a *app) dashboard(w http.ResponseWriter, r *http.Request) {
   ) calendar LEFT JOIN samples ON samples.day=calendar.day LEFT JOIN totals ON totals.day=calendar.day
  )
  SELECT jsonb_build_object(
-  'observedAt', now(), 'settings', (SELECT `+settingsJSON+` FROM prefs),
-  'cameras', (SELECT COALESCE(jsonb_agg((`+cameraJSON+`) || CASE WHEN $5 THEN '{}'::jsonb
-    ELSE '{"streamUrl":null,"posterUrl":null}'::jsonb END ORDER BY id),'[]')
-    FROM visible_cameras WHERE $1),
+  'observedAt', now(), 'settings', (SELECT `+settingsJSON+` FROM prefs), 'deviceProtocols', $4::text[],
+  'cameras', (SELECT COALESCE(jsonb_agg(`+cameraJSON+` ORDER BY id),'[]') FROM visible_cameras),
   'incidents', (SELECT COALESCE(jsonb_agg(`+incidentJSON+` ORDER BY occurred_at DESC),'[]')
-    FROM (SELECT * FROM visible_incidents WHERE $2 ORDER BY occurred_at DESC LIMIT 500) i),
+    FROM (SELECT * FROM visible_incidents ORDER BY occurred_at DESC LIMIT 500) i),
   'models', (SELECT COALESCE(jsonb_agg(jsonb_build_object('id',id,'name',name,'version',version,'status',status,
-   'classes',classes,'precision',precision) ORDER BY id),'[]') FROM models WHERE $3 AND id=ANY($8) AND model_allowed($6,id)),
-  'history', (SELECT COALESCE(jsonb_agg(value ORDER BY day),'[]') FROM daily WHERE $4))`,
-		can("live") || can("cameras") || can("overview") || can("incidents") || can("models") || can("settings"),
-		can("incidents"), can("models") || can("cameras") || can("settings"), can("overview") || can("reports"), can("live"), user.Username, user.Role, a.modelIDs()))
+   'classes',classes,'precision',precision) ORDER BY id),'[]') FROM models WHERE id=ANY($3) AND model_allowed($1,id)),
+  'history', (SELECT COALESCE(jsonb_agg(value ORDER BY day),'[]') FROM daily))`, user.Username, user.Role, a.modelIDs(), deviceProtocols()))
 }
 
 func decode(w http.ResponseWriter, r *http.Request, target any) bool {
@@ -310,8 +315,8 @@ func valid(value string, max int) bool {
 
 func (a *app) createCamera(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Name, Zone string
-		ModelID    json.RawMessage
+		Name, Customer, Zone, Group string
+		ModelID                     json.RawMessage
 	}
 	if !decode(w, r, &body) {
 		return
@@ -320,19 +325,23 @@ func (a *app) createCamera(w http.ResponseWriter, r *http.Request) {
 	if !readCameraModel(w, r, body.ModelID, &model) {
 		return
 	}
-	name, zone := strings.TrimSpace(body.Name), strings.TrimSpace(body.Zone)
-	if !valid(name, 320) || !valid(zone, 320) {
-		http.Error(w, "name and zone are required", 400)
+	name, customer, group := strings.TrimSpace(body.Name), strings.TrimSpace(body.Customer), strings.TrimSpace(body.Group)
+	if customer == "" {
+		customer = strings.TrimSpace(body.Zone)
+	}
+	if !valid(name, 320) || !valid(customer, 320) || (group != "" && !valid(group, 320)) {
+		log.Printf("camera inventory operation=create actor=%q outcome=invalid_details", currentAccount(r).Username)
+		http.Error(w, "valid camera name and customer are required; group may be empty", 400)
 		return
 	}
-	queryJSON(w, a.db.QueryRow(r.Context(), `INSERT INTO cameras (id,name,zone,model_id,created_by,configured_by)
-  SELECT gen_random_uuid()::text,$1,$2,$3,$4,$4 WHERE $3::text IS NULL OR (model_allowed($4,$3) AND $3=ANY($5)) RETURNING `+cameraJSON, name, zone, model, currentAccount(r).Username, a.modelIDs()))
+	queryJSON(w, a.db.QueryRow(r.Context(), `INSERT INTO cameras (id,name,zone,model_id,created_by,configured_by,location_group)
+  SELECT gen_random_uuid()::text,$1,$2,$3,$4,$4,$6 WHERE $3::text IS NULL OR (model_allowed($4,$3) AND $3=ANY($5)) RETURNING `+cameraJSON, name, customer, model, currentAccount(r).Username, a.modelIDs(), group))
 }
 
 func (a *app) patchCamera(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Status  *string
-		ModelID json.RawMessage
+		Status, Name, Customer, Group *string
+		ModelID                       json.RawMessage
 	}
 	if !decode(w, r, &body) {
 		return
@@ -346,11 +355,23 @@ func (a *app) patchCamera(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user := currentAccount(r)
+	for _, field := range []*string{body.Name, body.Customer, body.Group} {
+		if field == nil {
+			continue
+		}
+		*field = strings.TrimSpace(*field)
+		if !(field == body.Group && *field == "") && !valid(*field, 320) {
+			log.Printf("camera inventory operation=edit camera=%q actor=%q outcome=invalid_details", r.PathValue("id"), user.Username)
+			http.Error(w, "invalid camera name, customer, or group", 400)
+			return
+		}
+	}
 	queryJSON(w, a.db.QueryRow(r.Context(), `UPDATE cameras SET status=COALESCE($2,status),
+  name=COALESCE($8,name), location_group=COALESCE($10,CASE WHEN $9 IS DISTINCT FROM zone AND $9 IS NOT NULL THEN '' ELSE location_group END), zone=COALESCE($9,zone),
   configured_by=CASE WHEN $3 THEN $5 ELSE configured_by END, detection_tools=CASE WHEN $3 THEN NULL ELSE detection_tools END,
   model_id=CASE WHEN $3 THEN $4 ELSE model_id END WHERE id=$1 AND (NOT $3 OR media_path IS NULL)
   AND (NOT $3 OR $4::text IS NULL OR (model_allowed($5,$4) AND $4=ANY($7))) AND camera_visible(created_by,$5,$6) RETURNING `+cameraJSON,
-		r.PathValue("id"), body.Status, body.ModelID != nil, model, user.Username, user.Role, a.modelIDs()))
+		r.PathValue("id"), body.Status, body.ModelID != nil, model, user.Username, user.Role, a.modelIDs(), body.Name, body.Customer, body.Group))
 }
 
 func (a *app) patchIncident(w http.ResponseWriter, r *http.Request) {

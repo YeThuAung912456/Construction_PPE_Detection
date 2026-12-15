@@ -13,7 +13,8 @@ from urllib.request import Request, urlopen
 ROOT = Path(__file__).resolve().parents[1]
 COMPOSE = ["docker", "compose", "-p", "enterprise-check-" + token_hex(5), "-f", str(ROOT / "compose.yaml")]
 ENV = {**os.environ, "ENTERPRISE_DB_PASSWORD": token_hex(24), "ENTERPRISE_ADMIN_PASSWORD": token_hex(24),
-       "ENTERPRISE_INGRESS_TOKEN": token_hex(24), "ENTERPRISE_PORT": "0"}
+       "ENTERPRISE_INGRESS_TOKEN": token_hex(24), "ENTERPRISE_PORT": "0",
+       "ENTERPRISE_RTMP_ORIGIN": "rtmp://192.0.2.10:1935"}
 
 
 def compose(*args, **options):
@@ -49,7 +50,7 @@ def wait_for_health(origin):
     raise AssertionError("API did not become healthy")
 
 
-def check_publisher(unit_id, password, expected, service_token=True):
+def check_publisher(unit_id, password, expected, service_token=True, protocol=None):
     probe = """
 import json, os, sys
 from urllib.error import HTTPError
@@ -63,9 +64,63 @@ try:
 except HTTPError as error:
     print(error.code)
 """
+    data = {"unit_id": unit_id, "password": password}
+    if protocol:
+        data["protocol"] = protocol
     reply = compose("exec", "-T", "api", "python", "-c", probe, str(service_token), text=True, capture_output=True,
-                    input=json.dumps({"unit_id": unit_id, "password": password}))
+                    input=json.dumps(data))
     assert reply.stdout.strip() == str(expected), reply.stdout
+
+
+def provision_recorder(origin, token, customer_name):
+    def create(path, data):
+        return request(origin, "/api/v2/" + path, "POST", data, token)
+
+    customer = create("customers", {"name": customer_name})
+    scope = "customers/" + customer["id"]
+    site = create(scope + "/sites", {"name": "Main Gate"})
+    device = create(scope + "/devices", {"site_id": site["id"], "unit_id": "NVR-001", "name": "Recorder",
+                                        "kind": "NVR", "manufacturer": "Test", "model": "Recorder", "firmware": "1"})
+    return scope, device
+
+
+def check_channel_registry(origin, token):
+    scope, device = provision_recorder(origin, token, "First Test Customer")
+    second_scope, second_device = provision_recorder(origin, token, "Second Test Customer")
+    path = f"{scope}/devices/{device['id']}/channels"
+    second_path = f"{second_scope}/devices/{second_device['id']}/channels"
+    data = {"unit_id": "100000001", "name": "Gate", "number": 1, "protocol": "rtmp"}
+    expect_status(401, origin, "/api/v2/customers")
+    channel = request(origin, "/api/v2/" + path, "POST", data, token)
+    other = request(origin, "/api/v2/" + second_path, "POST", data, token)
+    assert channel["stream_id"] != other["stream_id"]
+    expect_status(409, origin, "/api/v2/" + path, "POST", {**data, "number": 2}, token)
+    sibling = request(origin, "/api/v2/" + path, "POST", {**data, "unit_id": None, "number": 2}, token)
+    assert sibling["unit_id"].startswith("CAM-") and sibling["device_id"] == channel["device_id"]
+    expect_status(404, origin, f"/api/v2/{second_scope}/devices/{device['id']}/channels", "POST", data, token)
+    change_path = f"/api/v2/{scope}/channels/{channel['id']}"
+    wrong_scope = f"/api/v2/{second_scope}/channels/{channel['id']}/credential"
+    expect_status(404, origin, wrong_scope, "POST", token=token)
+    expect_status(404, origin, f"/api/v2/{second_scope}/channels/{channel['id']}/ingest", "PUT", {"enabled": True}, token)
+    selected = request(origin, change_path + "/ingest", "PUT", {"enabled": True}, token)
+    assert selected["ingest_enabled"]
+    changed = request(origin, change_path, "PATCH", {"unit_id": "YGN-WAREHOUSE-01"}, token)
+    assert changed["stream_id"] == channel["stream_id"] and changed["unit_id"] == "YGN-WAREHOUSE-01"
+    check_publisher(channel["stream_id"], channel["publisher_password"], 204, protocol="rtmp")
+    check_publisher(channel["stream_id"], channel["publisher_password"], 403, protocol="rtsp")
+    check_publisher(other["stream_id"], channel["publisher_password"], 403, protocol="rtmp")
+    rotated = request(origin, change_path + "/credential", "POST", token=token)
+    check_publisher(channel["stream_id"], channel["publisher_password"], 403, protocol="rtmp")
+    check_publisher(channel["stream_id"], rotated["publisher_password"], 204, protocol="rtmp")
+    request(origin, change_path + "/credential", "DELETE", token=token)
+    check_publisher(channel["stream_id"], rotated["publisher_password"], 403, protocol="rtmp")
+    expect_status(409, origin, change_path + "/ingest", "PUT", {"enabled": True}, token)
+    check_publisher(sibling["stream_id"], sibling["publisher_password"], 204, protocol="rtmp")
+    inventory = request(origin, f"/api/v2/{scope}/inventory", token=token)
+    assert len(inventory["channels"]) == 2
+    assert next(row for row in inventory["channels"] if row["id"] == channel["id"])["ingest_enabled"] is False
+    assert all("publisher_password" not in row for row in inventory["channels"])
+    print("Customer scope, numeric and generated Unit IDs, NVR channels, rename, rotation, and revocation passed.", flush=True)
 
 
 def main():
@@ -77,7 +132,9 @@ def main():
         assert b"SiteGuard Enterprise" in request(origin, "/")
         expect_status(401, origin, "/api/v1/devices")
         expect_status(401, origin, "/api/v1/session", "POST", {"password": "wrong-password"})
-        token = request(origin, "/api/v1/session", "POST", {"password": ENV["ENTERPRISE_ADMIN_PASSWORD"]})["token"]
+        session = request(origin, "/api/v1/session", "POST", {"password": ENV["ENTERPRISE_ADMIN_PASSWORD"]})
+        assert session["rtmp_origin"] == ENV["ENTERPRISE_RTMP_ORIGIN"]
+        token = session["token"]
         assert request(origin, "/api/v1/devices", token=token) == []
         device = {"unit_id": "CCTV-000001", "name": "Lab camera"}
         created = request(origin, "/api/v1/devices", "POST", device, token)
@@ -89,12 +146,23 @@ def main():
         check_publisher(device["unit_id"], created["publisher_password"], 403, service_token=False)
         check_publisher(device["unit_id"], "wrong-password", 403)
         check_publisher("CCTV-000002", created["publisher_password"], 403)
+        rotate_path = f"/api/v1/devices/{device['unit_id']}/publisher-password"
+        expect_status(401, origin, rotate_path, "POST")
+        expect_status(404, origin, "/api/v1/devices/CCTV-000002/publisher-password", "POST", token=token)
+        rotated = request(origin, rotate_path, "POST", token=token)
+        assert rotated["unit_id"] == device["unit_id"]
+        assert len(rotated["publisher_password"]) >= 32
+        assert rotated["publisher_password"] != created["publisher_password"]
+        check_publisher(device["unit_id"], created["publisher_password"], 403)
+        check_publisher(device["unit_id"], rotated["publisher_password"], 204)
+        check_channel_registry(origin, token)
         compose("restart", "api")
         wait_for_health(origin)
         assert request(origin, "/api/v1/devices", token=token) == [{**device, "enabled": True}]
+        check_publisher(device["unit_id"], rotated["publisher_password"], 204)
         request(origin, "/api/v1/session", "DELETE", token=token)
         expect_status(401, origin, "/api/v1/devices", token=token)
-        print("Enterprise registry, authentication, persistence and publisher binding passed.", flush=True)
+        print("Enterprise registry, authentication, rotation, persistence and publisher binding passed.", flush=True)
     except Exception:
         compose("logs", "--tail", "35", "api", "dashboard")
         raise

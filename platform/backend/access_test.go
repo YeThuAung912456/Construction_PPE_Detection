@@ -26,19 +26,6 @@ func TestAdminOnly(t *testing.T) {
 	}
 }
 
-func TestUserFeatureDoesNotGrantOtherOperations(t *testing.T) {
-	request := requestForRole("User")
-	request = request.WithContext(context.WithValue(request.Context(), accountKey{},
-		account{Username: "tester", Role: "User", Features: []string{"cameras"}}))
-	for feature, want := range map[string]int{"cameras": 204, "live": 403, "incidents": 403} {
-		response := httptest.NewRecorder()
-		featureOnly(feature, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })(response, request)
-		if response.Code != want {
-			t.Errorf("%s: got %d, want %d", feature, response.Code, want)
-		}
-	}
-}
-
 func TestUserCannotSetOrClearCameraModel(t *testing.T) {
 	for _, value := range []json.RawMessage{json.RawMessage(`"ppe-yolo11"`), json.RawMessage(`null`)} {
 		response := httptest.NewRecorder()

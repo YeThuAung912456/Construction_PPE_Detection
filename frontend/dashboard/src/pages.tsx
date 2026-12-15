@@ -1,8 +1,9 @@
 import { Camera as CameraIcon, ChevronDown, Download, Grid2x2, Plus, RotateCcw, Search, SlidersHorizontal } from 'lucide-react';
-import { useState } from 'react';
-import type { FocusEvent, FormEvent, KeyboardEvent } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
+import type { FocusEvent, FormEvent, KeyboardEvent, ReactNode } from 'react';
 import { Badge, CameraFeed, ComplianceChart, dateLabel, Dialog, IncidentTable, MetricCards } from './components';
-import type { Camera, Incident, Period, Settings, SiteData } from './types';
+import { DeviceCreateDialog, DeviceSetupDialog } from './device-setup';
+import type { Camera, CameraChange, CameraDetails, DeviceDetails, DeviceSetup, Period, Settings, SiteData } from './types';
 
 export function Overview({ data, period, setPeriod, showIncidents }: {
   data: SiteData;
@@ -19,7 +20,7 @@ export function Overview({ data, period, setPeriod, showIncidents }: {
       </section>}
     </div>
     {showIncidents && <section className="panel">
-      <div className="panel-head"><h2>Recent detections</h2><a className="button" href="#incidents">View incidents</a></div>
+      <div className="panel-head"><h2>Recent detections</h2><a className="button" href="#review">Review events</a></div>
       <IncidentTable rows={data.incidents.slice(0, 4)} data={data} />
     </section>}
   </>;
@@ -38,7 +39,7 @@ function Breakdown({ data, period }: { data: SiteData; period: Period }) {
   }
   const breakdown = [...counts].sort((a, b) => b[1] - a[1]);
   const total = breakdown.reduce((sum, [, count]) => sum + count, 0);
-  const colors = ['#ec772d', '#f2a15c', '#f6c499', '#c79b74'];
+  const colors = ['#65d2bd', '#8dbbf1', '#c3a5ed', '#f0b97c'];
   let offset = 0;
   const stops = breakdown.map(([, count], index) => {
     const start = offset;
@@ -46,17 +47,11 @@ function Breakdown({ data, period }: { data: SiteData; period: Period }) {
     return colors[index % colors.length] + ' ' + start + '% ' + offset + '%';
   });
   return <>
-    <div className="donut" style={{ background: total ? 'conic-gradient(' + stops.join(',') + ')' : '#edf0f4' }}><div><strong>{total}</strong><small>Incidents logged</small></div></div>
+    <div className="donut" style={{ background: total ? 'conic-gradient(' + stops.join(',') + ')' : 'var(--control)' }}><div><strong>{total}</strong><small>Events logged</small></div></div>
     <div className="breakdown-list">{breakdown.map(([label, count], index) => <div key={label}><i style={{ background: colors[index % colors.length] }} /><span>{label}</span><b>{count}</b></div>)}
       {!total && <p className="empty">No incidents in this period.</p>}
     </div>
   </>;
-}
-
-function StatusFilter({ value, change, options }: { value: string; change: (value: string) => void; options: string[] }) {
-  return <select aria-label="Filter by status" value={value} onChange={event => change(event.target.value)}>
-    <option value="">All statuses</option>{options.map(option => <option key={option}>{option}</option>)}
-  </select>;
 }
 
 function closeLiveDropdown(control: HTMLElement) {
@@ -74,115 +69,215 @@ function escapeLiveDropdown(event: KeyboardEvent<HTMLDetailsElement>) {
   if (event.key === 'Escape' && event.currentTarget.open) closeLiveDropdown(event.currentTarget);
 }
 
-export function LiveControls({ cameras, sites, site, showGrid, onSite, onSelect, onReset, onToggleGrid }: {
-  cameras: Camera[]; sites: string[]; site: string; showGrid: boolean;
-  onSite: (value: string) => void;
+function CameraSearch({ cameras, onSelect }: { cameras: Camera[]; onSelect: (id: string) => void }) {
+  const inputId = useId();
+  const listId = inputId + '-results';
+  const input = useRef<HTMLInputElement>(null);
+  const activeOption = useRef<HTMLLIElement>(null);
+  const [query, setQuery] = useState('');
+  const [open, setOpen] = useState(false);
+  const [activeId, setActiveId] = useState('');
+  const term = query.trim().toLowerCase();
+  const results = cameras.filter(camera => camera.name.toLowerCase().includes(term));
+  const activeIndex = results.findIndex(camera => camera.id === activeId);
+
+  useEffect(() => {
+    if (open) activeOption.current?.scrollIntoView({ block: 'nearest' });
+  }, [open, activeIndex]);
+
+  function close() {
+    setOpen(false);
+    setActiveId('');
+  }
+
+  function select(camera: Camera) {
+    onSelect(camera.id);
+    close();
+    setQuery('');
+  }
+
+  function navigate(event: KeyboardEvent<HTMLInputElement>) {
+    if (event.key === 'Escape' && open) {
+      event.preventDefault();
+      close();
+    } else if (event.key === 'Enter' && open && activeIndex >= 0) {
+      event.preventDefault();
+      select(results[activeIndex]);
+    } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      setOpen(true);
+      if (!results.length) return;
+      const index = event.key === 'ArrowDown' ? Math.min(activeIndex + 1, results.length - 1)
+        : activeIndex < 0 ? results.length - 1 : Math.max(activeIndex - 1, 0);
+      setActiveId(results[index].id);
+    }
+  }
+
+  return <div className="cctv-picker" data-filled={query !== ''} data-open={open}
+    onBlur={event => {
+      if (event.currentTarget.contains(event.relatedTarget)) return;
+      close();
+      setQuery('');
+    }}>
+    <label htmlFor={inputId}>CCTV ({cameras.length})</label>
+    <div className="cctv-search-field">
+      <input ref={input} id={inputId} type="text" role="combobox" aria-autocomplete="list" aria-expanded={open}
+        aria-controls={listId} aria-activedescendant={open && activeIndex >= 0 ? listId + '-' + activeIndex : undefined}
+        autoComplete="off" value={query} onKeyDown={navigate}
+        onFocus={() => setOpen(true)} onClick={() => setOpen(true)}
+        onChange={event => { setQuery(event.target.value); setActiveId(''); setOpen(true); }} />
+      <button type="button" className="cctv-search-toggle" aria-label={open ? 'Hide CCTV list' : 'Show CCTV list'}
+        aria-expanded={open} aria-controls={listId} onMouseDown={event => event.preventDefault()}
+        onClick={() => {
+          if (open) close();
+          else {
+            input.current?.focus();
+            setOpen(true);
+          }
+        }}><ChevronDown size={18} aria-hidden="true" /></button>
+    </div>
+    <div className="cctv-options" hidden={!open}>
+      <ul id={listId} role="listbox" aria-label="Matching CCTV cameras">
+        {results.map((camera, index) => <li key={camera.id} id={listId + '-' + index}
+          role="option" aria-selected={index === activeIndex} ref={index === activeIndex ? activeOption : undefined}
+          onMouseDown={event => event.preventDefault()} onClick={() => select(camera)}>
+          <span className="cctv-result-icon"><CameraIcon size={17} aria-hidden="true" /></span>
+          <span className="cctv-result-text"><strong>{camera.name}</strong><small data-status={camera.status}>{camera.status}</small></span>
+        </li>)}
+      </ul>
+      {!results.length && <p className="empty" role="status">No matching cameras.</p>}
+    </div>
+  </div>;
+}
+
+export function LiveControls({ cameras, customers, customer, groups, group, showGrid, onCustomer, onGroup, onSelect, onReset, onToggleGrid }: {
+  cameras: Camera[]; customers: string[]; customer: string; groups: string[]; group: string; showGrid: boolean;
+  onCustomer: (value: string) => void; onGroup: (value: string) => void;
   onSelect: (id: string) => void; onReset: () => void; onToggleGrid: () => void;
 }) {
   return <div className="live-controls" role="group" aria-label="Live camera controls">
-    <details className="cctv-picker" onBlur={leaveLiveDropdown} onKeyDown={escapeLiveDropdown}>
-      <summary title="CCTV" aria-label={`CCTV (${cameras.length})`}>
-        <span>CCTV ({cameras.length})</span><ChevronDown size={16} aria-hidden="true" />
-      </summary>
-      <div className="cctv-options" role="region" aria-label="CCTV list" tabIndex={0}>
-        {cameras.length ? <ul>{cameras.map(camera => <li key={camera.id}>
-          <button type="button" title={camera.name} onClick={event => {
-            closeLiveDropdown(event.currentTarget);
-            onSelect(camera.id);
-          }}>{camera.name}</button>
-        </li>)}</ul> : <p className="empty">No matching cameras.</p>}
-      </div>
-    </details>
+    <CameraSearch cameras={cameras} onSelect={onSelect} />
     <details className="live-site-filter" onBlur={leaveLiveDropdown} onKeyDown={escapeLiveDropdown}>
-      <summary className="button live-filter-button" aria-label="Filter by Customer" title="Filter by Customer"><SlidersHorizontal size={16} aria-hidden="true" /> Filter</summary>
-      <div className="live-site-options" role="group" aria-label="Customer">
-        {['', ...sites].map(option => <button key={option} type="button" aria-pressed={site === option}
-          onClick={event => { closeLiveDropdown(event.currentTarget); onSite(option); }}>
-          {option || 'All customers'}
-        </button>)}
+      <summary className="button live-filter-button" aria-label="Filter by Customer and Group" title="Filter by Customer and Group"><SlidersHorizontal size={16} aria-hidden="true" /> Filter</summary>
+      <div className="live-site-options" role="group" aria-label="Camera filters">
+        <label>Customer<select value={customer} onChange={event => onCustomer(event.target.value)}>
+          <option value="">All customers</option>
+          {customers.map(value => <option key={value}>{value}</option>)}
+        </select></label>
+        <label>Group<select value={group} disabled={!customer} onChange={event => onGroup(event.target.value)}>
+          <option value="">All groups</option>
+          {groups.map(value => <option key={value}>{value}</option>)}
+        </select></label>
       </div>
     </details>
     <button type="button" className="button live-reset-button" aria-label="Reset filters" title="Reset filters"
-      disabled={!site} onClick={onReset}><RotateCcw size={16} aria-hidden="true" /></button>
+      disabled={!customer && !group} onClick={onReset}><RotateCcw size={16} aria-hidden="true" /></button>
     <button type="button" className="button" aria-label="Camera grid" title="Camera grid"
       aria-pressed={showGrid} onClick={onToggleGrid}><Grid2x2 size={16} /></button>
   </div>;
 }
 
-export function LivePage({ cameras, selectedId, showGrid, onOpen }: {
+export function LivePage({ cameras, selectedId, showGrid, onSelect }: {
   cameras: Camera[]; selectedId: string; showGrid: boolean;
-  onOpen: (camera: Camera) => void;
+  onSelect: (id: string) => void;
 }) {
   const selected = cameras.find(camera => camera.id === selectedId)
     ?? cameras.find(camera => camera.status === 'Online') ?? cameras[0];
 
-  if (!selected) return null;
+  if (!selected) return <p className="panel empty" role="status">No cameras available.</p>;
   return <section className="live-feed" aria-label={showGrid ? 'Camera grid' : selected.name}>
     {showGrid ? <div className="feed-grid">{cameras.map(camera =>
-      <CameraFeed key={camera.id} camera={camera} onOpen={() => onOpen(camera)} />)}</div>
-      : <CameraFeed key={selected.id} camera={selected} onOpen={() => onOpen(selected)} />}
+      <CameraFeed key={camera.id} camera={camera} onOneView={() => onSelect(camera.id)} />)}</div>
+      : <CameraFeed key={selected.id} camera={selected} />}
   </section>;
 }
 
-export function CameraControls({ query, onQuery, onAdd, busy }: {
-  query: string; onQuery: (value: string) => void; onAdd: () => void; busy: boolean;
+export function CameraControls({ query, onQuery, onAdd, busy, provisionable }: {
+  query: string; onQuery: (value: string) => void; onAdd: () => void; busy: boolean; provisionable: boolean;
 }) {
   return <div className="camera-controls">
     <label className="search"><Search size={17} aria-hidden="true" />
       <input type="search" aria-label="Search cameras" placeholder="Search cameras" value={query}
         onChange={event => onQuery(event.target.value)} />
     </label>
-    <button type="button" className="button primary" disabled={busy} onClick={onAdd}><Plus size={17} aria-hidden="true" /> Add camera</button>
+    <button type="button" className="button primary" disabled={busy} onClick={onAdd}><Plus size={17} aria-hidden="true" /> {provisionable ? 'Add CCTV or NVR' : 'Add camera'}</button>
   </div>;
 }
 
-export function CameraPage({ data, query, adding, closeAdd, add, update, busy }: {
+export function CameraPage({ data, query, adding, closeAdd, add, provision, rotate, update, busy, notice }: {
   query: string; adding: boolean; closeAdd: () => void;
-  data: SiteData; add: (camera: Pick<Camera, 'name' | 'zone'> & Partial<Pick<Camera, 'modelId'>>) => Promise<boolean>;
-  update: (id: string, change: Partial<Pick<Camera, 'status' | 'modelId'>>) => void; busy: boolean;
+  data: SiteData; add: (camera: CameraDetails) => Promise<boolean>;
+  provision: (device: DeviceDetails) => Promise<DeviceSetup | undefined>;
+  rotate: (id: string) => Promise<DeviceSetup | undefined>;
+  update: (id: string, change: CameraChange) => Promise<boolean>; busy: boolean; notice?: ReactNode;
 }) {
+  const [editingId, setEditingId] = useState('');
+  const [setup, setSetup] = useState<DeviceSetup>();
+  const editing = data.cameras.find(camera => camera.id === editingId);
   const search = query.trim().toLowerCase();
-  const rows = data.cameras.filter(camera => [camera.name, camera.id, camera.zone]
+  const rows = data.cameras.filter(camera => [camera.name, camera.id, camera.customer, camera.group, camera.unitId ?? '']
     .some(value => value.toLowerCase().includes(search)));
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const fields = new FormData(event.currentTarget);
-    const name = String(fields.get('name')).trim();
-    const zone = String(fields.get('zone')).trim();
-    if (!name || !zone) return;
-    if (await add({ name, zone })) closeAdd();
-  }
   return <section className="panel">
     <div className="table-scroll" tabIndex={0} role="region" aria-label="Camera inventory"><table>
-      <thead><tr>{['Camera', 'Customer', 'Status', 'Assigned model', 'Availability'].map(label => <th scope="col" key={label}>{label}</th>)}</tr></thead>
-      <tbody>{rows.map(camera => <tr key={camera.id}><td><strong>{camera.name}</strong><small>{camera.id}</small></td><td>{camera.zone}</td><td><Badge value={camera.status} /></td>
+      <thead><tr>{['CCTV name', 'Unit ID', 'Customer', 'Group', 'Status', 'Assigned model', 'Availability', 'Actions'].map(label => <th scope="col" key={label}>{label}</th>)}</tr></thead>
+      <tbody>{rows.map(camera => <tr key={camera.id}><td><strong>{camera.name}</strong></td>
+        <td>{camera.unitId ? <code>{camera.unitId}</code> : 'Unassigned'}</td>
+        <td>{camera.customer}</td><td>{camera.group || '—'}</td><td><Badge value={camera.status} /></td>
         <td>{data.models.find(m => m.id === camera.modelId)?.name ?? (camera.modelId ? 'Assigned' : 'Off')}</td>
         <td><select disabled={busy} aria-label={'Availability for ' + camera.name} value={camera.status} onChange={event => update(camera.id, { status: event.target.value as Camera['status'] })}>
           <option>Online</option><option>Offline</option><option>Maintenance</option>
-        </select></td></tr>)}</tbody>
+        </select></td><td><button type="button" className="button small" aria-label={'Edit ' + camera.name}
+          disabled={busy} onClick={() => setEditingId(camera.id)}>Edit</button></td></tr>)}</tbody>
     </table>{!rows.length && <p className="empty">No matching cameras.</p>}</div>
-    {adding && <Dialog title="Add camera" close={closeAdd}><form className="form" onSubmit={submit}>
-      <p>Register the camera in the inventory. Live streams are configured in the deployment.</p>
-      <label>Camera name<input name="name" required maxLength={80} pattern=".*\S.*" placeholder="e.g. North Gate" /></label>
-      <label>Customer<input name="zone" required maxLength={80} pattern=".*\S.*" /></label>
-
-      <button type="submit" className="button primary" disabled={busy}><CameraIcon size={17} /> Add camera</button>
-    </form></Dialog>}
+    {adding && (data.deviceProtocols
+      ? <DeviceCreateDialog protocols={data.deviceProtocols} close={closeAdd} busy={busy} notice={notice} save={async fields => {
+        const result = await provision(fields);
+        if (result) { closeAdd(); setSetup(result); }
+      }} />
+      : <CameraDetailsDialog cameras={data.cameras} close={closeAdd} save={add} busy={busy} notice={notice} />)}
+    {editing && !adding && !setup && <CameraDetailsDialog key={editing.id} cameras={data.cameras} camera={editing}
+      close={() => setEditingId('')} save={fields => update(editing.id, fields)} busy={busy} notice={notice}
+      regenerate={data.deviceProtocols && editing.unitId && /^CH-[0-9a-f]{32}$/.test(editing.id) ? async () => {
+        if (!window.confirm('Generate a new publisher password for this channel? Update the CCTV or NVR before reconnecting.')) return;
+        const result = await rotate(editing.id);
+        if (result) { setEditingId(''); setSetup(result); }
+      } : undefined} />}
+    {setup && !adding && <DeviceSetupDialog setup={setup} close={() => setSetup(undefined)} />}
+    {!adding && !editing && !setup && notice}
   </section>;
 }
 
-export function IncidentsPage({ data, update, busy }: { data: SiteData; update: (incident: Incident) => void; busy: boolean }) {
-  const [status, setStatus] = useState('');
-  const [query, setQuery] = useState('');
-  const rows = data.incidents.filter(row => (!status || row.status === status) && [row.id, row.violation, data.cameras.find(camera => camera.id === row.cameraId)?.name].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
-  return <section className="panel">
-    <div className="panel-head">
-      <div className="actions"><label className="search"><Search size={17} /><input value={query} onChange={event => setQuery(event.target.value)} placeholder="Search incidents" aria-label="Search incidents" /></label>
-      <StatusFilter value={status} change={setStatus} options={['Open', 'Resolved']} /></div>
-    </div><IncidentTable data={data} rows={rows} onAction={update} busy={busy} />
-  </section>;
-}
+function CameraDetailsDialog({ cameras, camera, close, save, busy, notice, regenerate }: {
+  cameras: Camera[]; camera?: Camera; close: () => void; save: (fields: CameraDetails) => Promise<boolean>; busy: boolean; notice?: ReactNode;
+  regenerate?: () => Promise<void>;
+}) {
+  const customerList = useId();
+  const groupList = useId();
+  const [customer, setCustomer] = useState(camera?.customer ?? '');
+  const [group, setGroup] = useState(camera?.group ?? '');
+  const customers = [...new Set(cameras.map(entry => entry.customer))];
+  const groups = [...new Set(cameras.filter(entry => entry.customer === customer.trim()).map(entry => entry.group).filter(Boolean))];
+  const title = camera ? 'Edit camera' : 'Add camera';
 
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const name = String(new FormData(event.currentTarget).get('name')).trim();
+    if (await save({ name, customer: customer.trim(), group: group.trim() })) close();
+  }
+
+  return <Dialog title={title} close={close}><form className="form" onSubmit={submit}>
+    <label>CCTV name<input name="name" defaultValue={camera?.name} required maxLength={80} pattern=".*\S.*" placeholder="CAM-01" /></label>
+    {camera && <label>Unit ID<input readOnly value={camera.unitId ?? 'Unassigned'} /></label>}
+    <label>Customer<input name="customer" value={customer} onChange={event => { setCustomer(event.target.value); setGroup(''); }}
+      list={customerList} required maxLength={80} pattern=".*\S.*" placeholder="Company or organization" /></label>
+    <datalist id={customerList}>{customers.map(value => <option key={value} value={value} />)}</datalist>
+    <label>Group<input name="group" value={group} onChange={event => setGroup(event.target.value)}
+      list={groupList} maxLength={80} placeholder="Main Gate" /></label>
+    <datalist id={groupList}>{groups.map(value => <option key={value} value={value} />)}</datalist>
+    <button type="submit" className="button primary" disabled={busy}>{camera ? 'Save changes' : 'Add camera'}</button>
+    {regenerate && <button type="button" className="button" disabled={busy} onClick={() => void regenerate()}>Generate new setup</button>}
+  </form>{notice}</Dialog>;
+}
 export function ReportsPage({ data, period, setPeriod }: { data: SiteData; period: Period; setPeriod: (period: Period) => void }) {
   const rows = data.history.slice(-period);
   function download() {

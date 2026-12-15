@@ -5,6 +5,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GST REQUIRED IMPORTED_TARGET gstreamer-app-1.0 gstreamer-video-1.0)
 find_package(OpenCV REQUIRED COMPONENTS core imgproc imgcodecs dnn)
+find_package(Eigen3 REQUIRED NO_MODULE)
 find_package(Protobuf REQUIRED)
 find_package(gRPC CONFIG REQUIRED)
 find_path(ORT_INCLUDE onnxruntime_cxx_api.h HINTS "$ENV{ORT_ROOT}/include" REQUIRED)
@@ -17,6 +18,14 @@ add_custom_command(
   DEPENDS "${PROTO_DIR}/incident.proto" VERBATIM
 )
 add_executable(siteguard-worker main.cpp incident.pb.cc incident.grpc.pb.cc)
+add_library(bytetrack STATIC
+  third_party/bytetrack/src/BYTETracker.cpp
+  third_party/bytetrack/src/STrack.cpp
+  third_party/bytetrack/src/kalmanFilter.cpp
+  third_party/bytetrack/src/lapjv.cpp
+  third_party/bytetrack/src/utils.cpp)
+target_include_directories(bytetrack SYSTEM PUBLIC third_party/bytetrack/include ${OpenCV_INCLUDE_DIRS})
+target_link_libraries(bytetrack PUBLIC Eigen3::Eigen ${OpenCV_LIBS})
 target_include_directories(siteguard-worker PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${ORT_INCLUDE}" ${OpenCV_INCLUDE_DIRS})
-target_link_libraries(siteguard-worker PRIVATE PkgConfig::GST ${OpenCV_LIBS} "${ORT_LIBRARY}" gRPC::grpc++ protobuf::libprotobuf)
+target_link_libraries(siteguard-worker PRIVATE PkgConfig::GST bytetrack ${OpenCV_LIBS} "${ORT_LIBRARY}" gRPC::grpc++ protobuf::libprotobuf)
 target_compile_options(siteguard-worker PRIVATE -Wall -Wextra -Wpedantic)

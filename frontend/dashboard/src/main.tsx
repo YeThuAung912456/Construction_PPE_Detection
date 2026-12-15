@@ -1,22 +1,24 @@
-import { Bell, Camera as CameraIcon, CircleAlert, CircleHelp, FileBarChart2, Layers3, LayoutDashboard, LogOut, Menu, Radio, Settings as SettingsIcon, UserRound, X } from 'lucide-react';
+import { Bell, Camera as CameraIcon, CircleHelp, FileBarChart2, Layers3, LayoutDashboard, ListVideo, LogOut, Menu, Radio, ScanLine, Settings as SettingsIcon, UserRound, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { accessApi, SessionExpired, siteApi } from './api';
 import type { Account } from './api';
 import { AccountSettings, PlatformAccess } from './access';
-import { CameraFeed, Dialog, Notifications } from './components';
-import { CameraControls, CameraPage, IncidentsPage, LiveControls, LivePage, ModelsPage, Overview, ReportsPage } from './pages';
-import type { Camera, Period, SiteData } from './types';
-import { RecorderSettings } from './recorder';
+import { Notifications } from './components';
+import { CameraControls, CameraPage, LiveControls, LivePage, ModelsPage, Overview, ReportsPage } from './pages';
+import { ReviewControls, ReviewPage } from './review';
+import type { DeviceSetup, Period, SiteData, UpdateNotice } from './types';
+import { RecorderSettings, SettingsNav, settingsSectionFor } from './recorder';
 import { OverlayPage } from './overlay';
+import brandLogo from './brand-cyclops-blue.svg';
 import './styles.css';
 
 const navigation = {
   live: { label: 'Live view', title: 'Live view', icon: Radio },
-  overlay: { label: 'Detection Overlay', title: 'Detection Overlay', icon: Layers3 },
-  overview: { label: 'Overview', title: 'Overview', icon: LayoutDashboard },
+  incidents: { label: 'Review', title: 'Review', icon: ListVideo },
+  overlay: { label: 'Detection Overlay', title: 'Detection Overlay', icon: ScanLine },
   cameras: { label: 'Cameras', title: 'Cameras', icon: CameraIcon },
-  incidents: { label: 'Incidents', title: 'Incidents', icon: CircleAlert },
+  overview: { label: 'Overview', title: 'Overview', icon: LayoutDashboard },
   reports: { label: 'Reports', title: 'Reports', icon: FileBarChart2 },
   models: { label: 'AI models', title: 'AI models', icon: Layers3 },
   settings: { label: 'Settings', title: 'Settings', icon: SettingsIcon },
@@ -26,32 +28,32 @@ const navigation = {
 
 type Page = keyof typeof navigation;
 const routes = Object.keys(navigation) as Page[];
-function currentPage(): Page {
-  const route = location.hash.slice(1);
+function currentPage(route: string): Page {
   if (route === 'accounts' || route.startsWith('settings/')) return 'settings';
+  if (route === 'review') return 'incidents';
   return routes.find(page => page === route) ?? 'live';
 }
 
 function App({ account, expire }: { account: Account; expire: () => void }) {
-  const [route, setPage] = useState(currentPage);
+  const [hash, setHash] = useState(() => location.hash.slice(1));
   const [activeAccount, setActiveAccount] = useState(account);
-  const admin = activeAccount.role === 'Admin' || activeAccount.role === 'Owner';
-  const can = (feature: Page) => feature === 'profile' || feature === 'help' || admin
-    || activeAccount.features.includes(feature === 'overlay' ? 'live' : feature);
-  const enabledRoutes = routes.filter(key => key !== 'profile' && key !== 'help' && can(key));
-  const page = can(route) ? route : enabledRoutes[0];
-  const title = page ? navigation[page].title : 'AGB Smart Monitoring';
+  const page = currentPage(hash);
+  const enabledRoutes = routes.filter(key => key !== 'profile' && key !== 'help');
+  const settingsSection = settingsSectionFor(hash, activeAccount.role);
+  const title = navigation[page].title;
   const [data, setData] = useState<SiteData>();
-  const [cameraSite, setCameraSite] = useState('');
+  const [cameraCustomer, setCameraCustomer] = useState('');
+  const [cameraGroup, setCameraGroup] = useState('');
   const [selectedCameraId, setSelectedCameraId] = useState('');
-  const [showCameraGrid, setShowCameraGrid] = useState(false);
+  const [showCameraGrid, setShowCameraGrid] = useState(true);
   const [inventoryQuery, setInventoryQuery] = useState('');
+  const [reviewQuery, setReviewQuery] = useState('');
+  const [reviewStatus, setReviewStatus] = useState('');
   const [addingCamera, setAddingCamera] = useState(false);
   const [period, setPeriod] = useState<Period>(7);
-  const [preview, setPreview] = useState<Camera>();
   const [showMenu, setShowMenu] = useState(false);
   const [notifications, setNotifications] = useState(false);
-  const [notice, setNotice] = useState<{ message: string; error?: boolean }>();
+  const [notice, setNotice] = useState<UpdateNotice>();
   const [loadError, setLoadError] = useState('');
   const [attempt, retry] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -81,7 +83,7 @@ function App({ account, expire }: { account: Account; expire: () => void }) {
   }, [showMenu]);
 
   useEffect(() => {
-    const onHashChange = () => { setPage(currentPage()); setShowMenu(false); requestAnimationFrame(() => heading.current?.focus()); window.scrollTo(0, 0); };
+    const onHashChange = () => { setHash(location.hash.slice(1)); setShowMenu(false); requestAnimationFrame(() => heading.current?.focus()); window.scrollTo(0, 0); };
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
@@ -114,15 +116,16 @@ function App({ account, expire }: { account: Account; expire: () => void }) {
   }, [attempt, expire]);
 
   useEffect(() => {
-    document.title = page ? title + ' | AGB Smart Monitoring' : title;
+    document.title = title + ' | AGB Smart Monitoring';
     return () => { document.title = 'AGB Smart Monitoring'; };
   }, [page, title]);
 
   useEffect(() => {
     if (page === 'live') return;
-    setCameraSite('');
+    setCameraCustomer('');
+    setCameraGroup('');
     setSelectedCameraId('');
-    setShowCameraGrid(false);
+    setShowCameraGrid(true);
   }, [page]);
 
   useEffect(() => {
@@ -131,18 +134,28 @@ function App({ account, expire }: { account: Account; expire: () => void }) {
     setAddingCamera(false);
   }, [page]);
 
+  useEffect(() => {
+    if (page === 'incidents') return;
+    setReviewQuery('');
+    setReviewStatus('');
+  }, [page]);
+
   const cameras = data?.cameras ?? [];
-  const sites = [...new Set(cameras.map(camera => camera.zone))].sort((a, b) => a.localeCompare(b));
-  const filteredCameras = cameraSite ? cameras.filter(camera => camera.zone === cameraSite) : cameras;
+  const customers = [...new Set(cameras.map(camera => camera.customer))].sort((a, b) => a.localeCompare(b));
+  const customerCameras = cameraCustomer ? cameras.filter(camera => camera.customer === cameraCustomer) : cameras;
+  const groups = cameraCustomer
+    ? [...new Set(customerCameras.map(camera => camera.group).filter(Boolean))].sort((a, b) => a.localeCompare(b)) : [];
+  const filteredCameras = cameraGroup ? customerCameras.filter(camera => camera.group === cameraGroup) : customerCameras;
   function selectCamera(id: string) {
     setSelectedCameraId(id);
     setShowCameraGrid(false);
   }
-  function resetCameraFilters() {
-    setCameraSite('');
+  function filterByCustomer(customer: string) {
+    setCameraCustomer(customer);
+    setCameraGroup('');
   }
-  const alerts = can('incidents') ? data?.incidents.filter(incident => incident.status === 'Open') ?? [] : [];
-  const offline = can('live') && data?.settings.offlineAlerts ? cameras.filter(camera => camera.status === 'Offline') : [];
+  const alerts = data?.incidents.filter(incident => incident.status === 'Open') ?? [];
+  const offline = data?.settings.offlineAlerts ? cameras.filter(camera => camera.status === 'Offline') : [];
   const visibleAlerts = data?.settings.emailAlerts ? alerts : [];
   const alertCount = visibleAlerts.length + offline.length;
 
@@ -167,14 +180,29 @@ function App({ account, expire }: { account: Account; expire: () => void }) {
     }
   }
 
+  const updateNotice = notice && <div className={'notice' + (notice.error ? ' error' : '')}
+    role={notice.error ? 'alert' : 'status'}>
+    <span>{notice.message}</span>
+    <button className="icon-button" aria-label="Dismiss message" onClick={() => setNotice(undefined)}><X size={17} /></button>
+  </div>;
+
+  async function runDeviceSetup(operation: () => Promise<DeviceSetup>, message: string) {
+    let setup: DeviceSetup | undefined;
+    await mutate(async () => { setup = await operation(); }, site => site, message);
+    return setup;
+  }
+
   return <div className="app-shell">
     <a className="skip-link" href="#main-content" onClick={event => { event.preventDefault(); document.getElementById('main-content')?.focus(); }}>Skip to content</a>
     <aside id="workspace-nav" className={'sidebar ' + (showMenu ? 'sidebar-open' : '')}>
+      <a href="#live" className="nav-brand" onClick={() => { if (showMenu) closeMenu(); }}>
+        <img src={brandLogo} alt="AGB Smart Monitoring home" width={800} height={800} />
+      </a>
       <button ref={menuClose} className="icon-button mobile-close" aria-label="Close navigation" onClick={closeMenu}><X size={21} /></button>
       <nav aria-label="Main navigation">
         {enabledRoutes.map(key => {
           const { icon: Icon, label } = navigation[key];
-          return <a key={key} href={'#' + key} aria-label={label} title={label}
+          return <a key={key} href={key === 'incidents' ? '#review' : '#' + key} aria-label={label} title={label}
             onClick={() => { if (page === key && showMenu) closeMenu(); }} aria-current={page === key ? 'page' : undefined}>
             <Icon size={20} aria-hidden="true" /><span className="sidebar-tooltip" aria-hidden="true">{label}</span>
           </a>;
@@ -201,41 +229,44 @@ function App({ account, expire }: { account: Account; expire: () => void }) {
     </aside>
     {showMenu && <button className="scrim" aria-label="Dismiss navigation" tabIndex={-1} onClick={closeMenu} />}
     <div className="workspace" inert={showMenu}>
-      <header className={page === 'live' || page === 'cameras' ? 'topbar camera-topbar' : 'topbar'}><div className="breadcrumb">
+      <header className={page === 'live' || page === 'cameras' || page === 'incidents' || page === 'settings' ? 'topbar camera-topbar' : 'topbar'}><div className="breadcrumb">
         <button ref={menuToggle} className="icon-button menu" onClick={() => setShowMenu(true)} aria-label="Open navigation" aria-expanded={showMenu} aria-controls="workspace-nav"><Menu size={23} /></button>
       </div>
-      {page === 'live' && <LiveControls cameras={filteredCameras} sites={sites} site={cameraSite}
-        showGrid={showCameraGrid} onSite={setCameraSite}
-        onSelect={selectCamera} onReset={resetCameraFilters}
+      {page === 'live' && <LiveControls cameras={filteredCameras} customers={customers} customer={cameraCustomer}
+        groups={groups} group={cameraGroup} showGrid={showCameraGrid} onCustomer={filterByCustomer} onGroup={setCameraGroup}
+        onSelect={selectCamera} onReset={() => filterByCustomer('')}
         onToggleGrid={() => setShowCameraGrid(current => !current)} />}
       {page === 'cameras' && <CameraControls query={inventoryQuery} onQuery={setInventoryQuery}
-        onAdd={() => setAddingCamera(true)} busy={busy || !data} />}
+        onAdd={() => setAddingCamera(true)} busy={busy || !data} provisionable={Boolean(data?.deviceProtocols)} />}
+      {page === 'incidents' && <ReviewControls query={reviewQuery} status={reviewStatus}
+        onQuery={setReviewQuery} onStatus={setReviewStatus} />}
+      {page === 'settings' && <SettingsNav role={activeAccount.role} active={settingsSection} />}
       <div className="header-actions">
-        {(can('live') || can('incidents')) && <button className="icon-button notification-button" aria-label={'Notifications, ' + alertCount + ' alerts'} onClick={() => setNotifications(true)}><Bell size={20} />{alertCount > 0 && <i />}</button>}
+        <button className="icon-button notification-button" aria-label={'Notifications, ' + alertCount + ' alerts'} onClick={() => setNotifications(true)}><Bell size={20} />{alertCount > 0 && <i />}</button>
       </div></header>
       <main id="main-content" tabIndex={-1}>
         <h1 ref={heading} tabIndex={-1} className={page === 'help' ? undefined : 'sr-only'}>{title}</h1>
         {loadError && <div className="panel load-state" role="alert"><p>{loadError}</p><button className="button" onClick={() => retry(value => value + 1)}>Retry connection</button></div>}
         {!data && !loadError && <div className="panel load-state" role="status">Loading site data…</div>}
-        {notice && <div className={'notice ' + (notice.error ? 'error' : '')} role={notice.error ? 'alert' : 'status'}>{notice.message}<button className="icon-button" aria-label="Dismiss message" onClick={() => setNotice(undefined)}><X size={17} /></button></div>}
         {page === 'profile' && <AccountSettings account={activeAccount} expire={expire} />}
         {data && <>
-          {!page && <p className="empty">No features assigned.</p>}
-          {page === 'overview' && <Overview data={data} period={period} setPeriod={setPeriod} showIncidents={can('incidents')} />}
+          {page === 'overview' && <Overview data={data} period={period} setPeriod={setPeriod} showIncidents={true} />}
           {page === 'live' && <LivePage cameras={filteredCameras} selectedId={selectedCameraId}
-            showGrid={showCameraGrid} onOpen={setPreview} />}
+            showGrid={showCameraGrid} onSelect={selectCamera} />}
           {page === 'overlay' && <OverlayPage cameras={data.cameras} username={activeAccount.username}
             timezone={data.settings.timezone} expire={expire} />}
-          {page === 'cameras' && <CameraPage data={data} busy={busy}
+          {page === 'cameras' && <CameraPage data={data} busy={busy} notice={updateNotice}
             query={inventoryQuery} adding={addingCamera} closeAdd={() => setAddingCamera(false)}
             add={fields => mutate(() => siteApi.addCamera(fields), (site, camera) => ({ ...site, cameras: [...site.cameras, camera] }), 'Camera added.')}
-            update={(id, fields) => void mutate(() => siteApi.updateCamera(id, fields), (site, camera) => ({ ...site, cameras: site.cameras.map(row => row.id === id ? camera : row) }), 'Camera updated.')} />}
-          {page === 'incidents' && <IncidentsPage data={data} busy={busy} update={incident => void mutate(
+            provision={fields => runDeviceSetup(() => siteApi.provisionDevice(fields), 'Device created.')}
+            rotate={id => runDeviceSetup(() => siteApi.rotatePublisher(id), 'Publisher password updated.')}
+            update={(id, fields) => mutate(() => siteApi.updateCamera(id, fields), (site, camera) => ({ ...site, cameras: site.cameras.map(row => row.id === id ? camera : row) }), 'Camera updated.')} />}
+          {page === 'incidents' && <ReviewPage data={data} query={reviewQuery} status={reviewStatus} busy={busy} notice={updateNotice} update={incident => void mutate(
             () => siteApi.updateIncident(incident.id, incident.status === 'Open' ? 'Resolved' : 'Open'),
-            (site, saved) => ({ ...site, incidents: site.incidents.map(row => row.id === saved.id ? saved : row) }), 'Incident updated.')} />}
+            (site, saved) => ({ ...site, incidents: site.incidents.map(row => row.id === saved.id ? saved : row) }), 'Review status saved.')} />}
           {page === 'reports' && <ReportsPage data={data} period={period} setPeriod={setPeriod} />}
           {page === 'models' && <ModelsPage data={data} />}
-          {page === 'settings' && <RecorderSettings data={data} account={activeAccount} busy={busy}
+          {page === 'settings' && <RecorderSettings data={data} account={activeAccount} active={settingsSection} busy={busy} notify={setNotice}
             assign={(id, username) => mutate(() => accessApi.assignCamera(id, username),
               (site, saved) => ({ ...site, cameras: site.cameras.map(c => c.id === id ? saved : c) }), 'Camera access saved.')}
             configure={(id, model, tools, sampleMs) => mutate(() => accessApi.configure(id, model, tools, sampleMs),
@@ -244,8 +275,8 @@ function App({ account, expire }: { account: Account; expire: () => void }) {
         </>}
       </main>
     </div>
-    {preview && can('live') && <Dialog title={preview.name} close={() => setPreview(undefined)}><div className="preview-dialog"><CameraFeed camera={preview} /></div></Dialog>}
-    {notifications && (can('live') || can('incidents')) && <Notifications incidents={visibleAlerts}
+    {page !== 'incidents' && page !== 'cameras' && updateNotice}
+    {notifications && <Notifications incidents={visibleAlerts}
       cameras={offline} timezone={data?.settings.timezone ?? 'UTC'} close={() => setNotifications(false)} />}
   </div>;
 }

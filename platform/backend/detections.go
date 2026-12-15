@@ -17,6 +17,7 @@ type detectionBox struct {
 	Height     uint32 `json:"height"`
 	HardHat    bool   `json:"hardHat"`
 	SafetyVest bool   `json:"safetyVest"`
+	TrackID    uint32 `json:"trackId,omitempty"`
 }
 
 type detectionPreview struct {
@@ -56,6 +57,7 @@ func (a *app) saveDetectionFrame(e *events.FrameObservation) {
 		}
 		frame.People = append(frame.People, detectionBox{
 			X: box.X, Y: box.Y, Width: box.Width, Height: box.Height, HardHat: box.HardHat, SafetyVest: box.SafetyVest,
+			TrackID: box.TrackId,
 		})
 	}
 	a.detectionFrames.Store(e.CameraId, frame)

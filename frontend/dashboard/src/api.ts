@@ -1,6 +1,6 @@
 import createClient from 'openapi-fetch';
 import type { paths } from './generated';
-import type { Camera, Incident, Settings, SiteData } from './types';
+import type { Camera, CameraChange, CameraDetails, DeviceDetails, DeviceSetup, Incident, Settings, SiteData } from './types';
 
 const baseUrl = import.meta.env.VITE_API_BASE_URL || '/api/v1';
 const client = createClient<paths>({
@@ -8,17 +8,12 @@ const client = createClient<paths>({
   credentials: 'same-origin',
 });
 
-export const featureLabels = {
-  live: 'Live view', overview: 'Overview', cameras: 'Cameras', incidents: 'Incidents',
-  reports: 'Reports', models: 'AI models', settings: 'Settings',
-};
-export type Feature = keyof typeof featureLabels;
-export type Account = { username: string; role: 'Owner' | 'Admin' | 'User'; features: Feature[] };
+export type Account = { username: string; role: 'Owner' | 'Admin' | 'User' };
 export class SessionExpired extends Error {}
 export type DetectionPreview = {
   capturedAt: string; jpeg: string; width: number; height: number;
-  objects?: { label: string; x?: number; y?: number; width: number; height: number }[];
-  people: { x: number; y: number; width: number; height: number; hardHat: boolean; safetyVest: boolean }[];
+  objects?: { label: string; x?: number; y?: number; width: number; height: number; track_id?: number }[];
+  people: { x: number; y: number; width: number; height: number; hardHat: boolean; safetyVest: boolean; trackId?: number }[];
 };
 
 async function accountRequest<T>(path: string, method = 'GET', body?: object): Promise<T> {
@@ -49,8 +44,6 @@ export const accessApi = {
     accountRequest<void>('/account/username', 'PUT', { currentPassword, username }),
   accounts: () => accountRequest<Account[]>('/accounts'),
   createAccount: (username: string, password: string, role: 'Admin' | 'User') => accountRequest<Account>('/accounts', 'POST', { username, password, role }),
-  updateFeatures: (username: string, features: Feature[]) =>
-    accountRequest<void>('/accounts/' + encodeURIComponent(username) + '/features', 'PUT', { features }),
   selectModel: (modelId: string) => accountRequest<{ modelId: string }>('/active-model', 'PUT', { modelId }),
 };
 
@@ -61,13 +54,17 @@ function result<T>(response: { data?: T; response: Response }): T {
 }
 
 export const siteApi = {
+  provisionDevice: (fields: DeviceDetails) => accountRequest<DeviceSetup>('/devices', 'POST', fields),
+  rotatePublisher: (cameraId: string) => accountRequest<DeviceSetup>(
+    '/cameras/' + encodeURIComponent(cameraId) + '/publisher-credential', 'POST',
+  ),
   async load(signal?: AbortSignal): Promise<SiteData> {
     return result(await client.GET('/dashboard', { signal }));
   },
-  async addCamera(fields: Pick<Camera, 'name' | 'zone'> & Partial<Pick<Camera, 'modelId'>>): Promise<Camera> {
+  async addCamera(fields: CameraDetails): Promise<Camera> {
     return result(await client.POST('/cameras', { body: fields }));
   },
-  async updateCamera(id: string, fields: Partial<Pick<Camera, 'status' | 'modelId'>>): Promise<Camera> {
+  async updateCamera(id: string, fields: CameraChange): Promise<Camera> {
     return result(await client.PATCH('/cameras/{id}', { params: { path: { id } }, body: fields }));
   },
   async updateIncident(id: string, status: Incident['status']): Promise<Incident> {

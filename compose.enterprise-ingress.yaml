@@ -2,14 +2,23 @@ services:
   backend:
     environment:
       BOOTSTRAP_UNIT_IDS: ${UNIT_IDS:-}
+      REGISTRY_METADATA_URL: http://api:8000/internal/channels
+      REGISTRY_AUTO_DISCOVERY: ${REGISTRY_AUTO_DISCOVERY:-false}
+      ENTERPRISE_INGRESS_TOKEN: ${ENTERPRISE_INGRESS_TOKEN:?Set ENTERPRISE_INGRESS_TOKEN in enterprise/.env}
+    networks:
+      - default
+      - enterprise
   worker:
     environment:
       WORKER_UNIT_IDS: ${UNIT_IDS:-}
+      REGISTRY_AUTO_DISCOVERY: ${REGISTRY_AUTO_DISCOVERY:-false}
   unit-gate:
     environment:
       UNIT_IDS: ${UNIT_IDS:-}
       UNIT_IDENTITY_MODE: ${UNIT_IDENTITY_MODE:-registry}
       UNIT_REGISTRY_VERIFY_URL: http://api:8000/internal/publisher/verify
+      UNIT_REGISTRY_DISCOVERY_URL: http://api:8000/internal/channels
+      REGISTRY_AUTO_DISCOVERY: ${REGISTRY_AUTO_DISCOVERY:-false}
       ENTERPRISE_INGRESS_TOKEN: ${ENTERPRISE_INGRESS_TOKEN:?Set ENTERPRISE_INGRESS_TOKEN in enterprise/.env}
     networks:
       - default

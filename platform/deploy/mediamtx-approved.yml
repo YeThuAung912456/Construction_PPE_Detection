@@ -6,6 +6,9 @@ hlsVariant: mpegts
 webrtc: no
 srt: no
 paths:
-  '~^approved_CCTV-[0-9]{6}$':
+  site:
+    source: publisher
+    rtspTransport: tcp
+  '~^approved_(CCTV-[0-9]{6}|CH-[0-9a-f]{32})$':
     source: publisher
     overridePublisher: no

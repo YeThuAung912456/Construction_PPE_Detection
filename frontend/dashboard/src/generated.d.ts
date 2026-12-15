@@ -59,9 +59,11 @@ export interface paths {
                 content: {
                     "application/json": {
                         name: string;
-                        zone: string;
+                        zone?: string;
                         modelId?: string | null;
-                    };
+                        customer?: string;
+                        group?: string;
+                    } | unknown | unknown;
                 };
             };
             responses: {
@@ -110,6 +112,9 @@ export interface paths {
                         /** @enum {string} */
                         status?: "Online" | "Offline" | "Maintenance";
                         modelId?: string | null;
+                        name?: string;
+                        customer?: string;
+                        group?: string;
                     };
                 };
             };
@@ -252,9 +257,9 @@ export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         Camera: {
-            tools?: string[];
             assignedTo?: string | null;
             sampleMs?: number | null;
+            tools?: string[];
             id: string;
             name: string;
             zone: string;
@@ -265,6 +270,9 @@ export interface components {
             lastSeenAt?: string | null;
             streamUrl?: string | null;
             modelId: string | null;
+            customer: string;
+            group: string;
+            unitId: string | null;
         };
         Incident: {
             id: string;

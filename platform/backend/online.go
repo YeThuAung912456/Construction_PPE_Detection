@@ -116,7 +116,7 @@ func requestPredictions(ctx context.Context, endpoint string, image []byte, widt
 
 func (a *app) DetectOnline(ctx context.Context, image *events.DetectorImage) (*events.DetectorObjects, error) {
 	model, ok := a.models["online"]
-	if !ok || a.workerCameras[image.CameraId] == "" {
+	if !ok || a.workerPath(image.CameraId) == "" {
 		return nil, status.Error(codes.PermissionDenied, "online inference unavailable for camera")
 	}
 	cfg, err := jpeg.DecodeConfig(bytes.NewReader(image.Jpeg))
@@ -127,7 +127,7 @@ func (a *app) DetectOnline(ctx context.Context, image *events.DetectorImage) (*e
 	var tools []string
 	var interval int
 	err = a.db.QueryRow(ctx, activeProfiles+` AND c.id=$1 AND c.model_id='online'`, image.CameraId).Scan(&id, &path, &modelID, &tools, &interval)
-	if err != nil || path != a.workerCameras[id] || len(tools) == 0 || !subset(tools, model.Tools) {
+	if err != nil || path != a.workerPath(id) || len(tools) == 0 || !subset(tools, model.Tools) {
 		return nil, status.Error(codes.PermissionDenied, "online inference disabled")
 	}
 	boxes, err := requestPredictions(ctx, os.Getenv("DETECTOR_API_URL"), image.Jpeg, cfg.Width, cfg.Height, tools)

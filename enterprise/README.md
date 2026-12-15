@@ -12,7 +12,24 @@ docker compose --env-file enterprise/.env -f enterprise/compose.yaml up --build 
 
 Open [SiteGuard Enterprise](http://127.0.0.1:8180/). Sign in, register a camera such as `CCTV-000001`, and save the generated publisher password in your device credential store. The password is displayed at registration and stored as a hash.
 
+### CCTV setup and password rotation
+
+Register a new Unit ID or select **Generate new** for an existing camera and confirm the rotation. **CCTV setup** shows the Unit ID and its new publisher password. Set **RTMP server address** to the ingress address reachable from the camera, such as `rtmp://192.0.2.10:1935` for LAN or your configured `rtmps://` endpoint for WAN. You can prefill this field by setting `ENTERPRISE_RTMP_ORIGIN` in `enterprise/.env` and rerunning the Compose command above. Paste **CCTV Custom Address** into the camera's RTMP Custom Address field. Save the generated credentials before leaving the page. The Registry stores a hash and does not write the generated password or URL to `.env`. The previous password stops authenticating on the next publish connection after rotation.
+
+Prerequisites for verification are Docker Desktop, a working Python 3 installation, Node.js, and the Enterprise images built with the command above. From the repository root, run:
+
+```powershell
+node enterprise/frontend/check-publisher.mjs
+python -B enterprise/tests/check_registry.py
+```
+
+Expect the URL check to pass for RTMP, RTMPS and escaped values. The disposable Registry check verifies login, rotation authorization, rejection of the old password, and acceptance of the replacement after restart. To verify the UI, sign in to a test Registry, register an unused Unit ID, and check that **CCTV Custom Address** contains its Unit ID and publisher password after setting the server address. Select **Generate new**, confirm, and check that the URL has a new password for the same Unit ID.
+
+For API failures, run `docker compose --env-file enterprise/.env -f enterprise/compose.yaml logs --tail 50 api db`. Rotation database errors include the operation, Unit ID, and SQLSTATE when available. For UI failures, check the browser Network panel for the status of `POST /api/v1/devices/<unit-id>/publisher-password` and run `docker compose --env-file enterprise/.env -f enterprise/compose.yaml logs --tail 50 dashboard`. The response contains a credential. Share only the status and redact the password and URL.
+
 ## Implementation status
+
+See the [device-initiated Unit ID integration guide](UNIT_ID_INTEGRATION.md) for scoped device and NVR channel provisioning, protocol evidence, migration, and UAT procedures.
 
 The database and FastAPI are internal to this Compose network. The dashboard publishes on loopback and proxies `/api/v1`. The Enterprise ingress overlay authenticates each RTSP publisher using the device's registry-issued Unit ID and password and requires the RTSP path to match. Registry mode accepts standard H.264. If the camera supports embedded Unit ID verification, set `UNIT_IDENTITY_MODE=sei` to require matching H.264 SEI as well.
 

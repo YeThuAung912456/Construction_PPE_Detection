@@ -8,10 +8,15 @@ CREATE TABLE IF NOT EXISTS cameras (
   status text NOT NULL DEFAULT 'Online' CHECK (status IN ('Online','Offline','Maintenance')),
   model_id text REFERENCES models(id), media_path text, last_seen timestamptz
 );
+ALTER TABLE cameras ADD COLUMN IF NOT EXISTS location_group text NOT NULL DEFAULT '';
+ALTER TABLE cameras ADD COLUMN IF NOT EXISTS registry_unit_id text;
+ALTER TABLE cameras ADD COLUMN IF NOT EXISTS registry_managed boolean NOT NULL DEFAULT false;
 CREATE TABLE IF NOT EXISTS platform_accounts (
   username text PRIMARY KEY, password_hash bytea NOT NULL,
   role text NOT NULL CHECK (role IN ('Owner', 'Admin', 'User'))
 );
+ALTER TABLE platform_accounts ADD COLUMN IF NOT EXISTS registry_account_id uuid NOT NULL DEFAULT gen_random_uuid();
+CREATE UNIQUE INDEX IF NOT EXISTS platform_registry_account ON platform_accounts(registry_account_id);
 DO $$
 BEGIN
   IF NOT EXISTS (

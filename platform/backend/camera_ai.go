@@ -157,6 +157,10 @@ func (a *app) workerProfiles(w http.ResponseWriter, r *http.Request) {
 		SampleMs int `json:"sampleMs,omitempty"`
 	}
 	profiles := map[string]profile{}
+	a.dynamicCameras.Range(func(key, _ any) bool {
+		profiles[key.(string)] = profile{inferenceModel: inferenceModel{Format: "monitor", Tools: []string{}}}
+		return true
+	})
 	for rows.Next() {
 		var id, path, modelID string
 		var selected []string
@@ -166,7 +170,7 @@ func (a *app) workerProfiles(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		model, ok := a.models[modelID]
-		if !ok || a.workerCameras[id] != path || len(selected) == 0 || !subset(selected, model.Tools) {
+		if !ok || a.workerPath(id) != path || len(selected) == 0 || !subset(selected, model.Tools) {
 			continue
 		}
 		model.Tools = selected

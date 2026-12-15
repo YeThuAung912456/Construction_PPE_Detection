@@ -20,6 +20,8 @@ import (
 const sessionCookie = "siteguard_session"
 const sessionSeconds = 12 * 60 * 60
 
+var operationalFeatures = []string{"live", "overview", "cameras", "incidents", "reports", "models", "settings"}
+
 type account struct {
 	Username string `json:"username"`
 	Role     string `json:"role"`
@@ -75,9 +77,9 @@ func (a *app) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var hash []byte
-	user := account{Username: body.Username}
+	user := account{Username: body.Username, Features: operationalFeatures}
 	ctx := r.Context()
-	err := a.db.QueryRow(ctx, `SELECT password_hash, role, features FROM platform_accounts WHERE username=$1`, body.Username).Scan(&hash, &user.Role, &user.Features)
+	err := a.db.QueryRow(ctx, `SELECT password_hash, role FROM platform_accounts WHERE username=$1`, body.Username).Scan(&hash, &user.Role)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		accessError(w, "login_lookup", err)
 		return
@@ -123,9 +125,9 @@ func (a *app) signedIn(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		digest := sha256.Sum256([]byte(cookie.Value))
-		var user account
-		err = a.db.QueryRow(r.Context(), `SELECT a.username,a.role,a.features FROM platform_sessions s
- JOIN platform_accounts a ON a.username=s.username WHERE s.token_hash=$1 AND s.expires_at>now()`, digest[:]).Scan(&user.Username, &user.Role, &user.Features)
+		user := account{Features: operationalFeatures}
+		err = a.db.QueryRow(r.Context(), `SELECT a.username,a.role FROM platform_sessions s
+ JOIN platform_accounts a ON a.username=s.username WHERE s.token_hash=$1 AND s.expires_at>now()`, digest[:]).Scan(&user.Username, &user.Role)
 		if errors.Is(err, pgx.ErrNoRows) {
 			http.Error(w, "sign in required", 401)
 			return
@@ -302,8 +304,8 @@ func (a *app) changeUsername(w http.ResponseWriter, r *http.Request) {
 func (a *app) listAccounts(w http.ResponseWriter, r *http.Request) {
 	user := currentAccount(r)
 	queryJSON(w, a.db.QueryRow(r.Context(), `SELECT COALESCE(jsonb_agg(
- jsonb_build_object('username',username,'role',role,'features',features) ORDER BY username),'[]') FROM platform_accounts
- WHERE $1='Owner' OR (role='User' AND created_by=$2)`, user.Role, user.Username))
+ jsonb_build_object('username',username,'role',role,'features',$3::text[]) ORDER BY username),'[]') FROM platform_accounts
+ WHERE $1='Owner' OR (role='User' AND created_by=$2)`, user.Role, user.Username, operationalFeatures))
 }
 
 func (a *app) createAccount(w http.ResponseWriter, r *http.Request) {
@@ -332,8 +334,8 @@ func (a *app) createAccount(w http.ResponseWriter, r *http.Request) {
 		accessError(w, "hash_account_password", err)
 		return
 	}
-	if _, err := a.db.Exec(r.Context(), `INSERT INTO platform_accounts (username,password_hash,role,features,created_by)
- VALUES ($1,$2,$3,ARRAY[]::text[],$4)`, body.Username, hash, body.Role, user.Username); err != nil {
+	if _, err := a.db.Exec(r.Context(), `INSERT INTO platform_accounts (username,password_hash,role,created_by)
+ VALUES ($1,$2,$3,$4)`, body.Username, hash, body.Role, user.Username); err != nil {
 		var pgError *pgconn.PgError
 		if errors.As(err, &pgError) && pgError.Code == "23505" {
 			http.Error(w, "username already exists", 409)
@@ -343,5 +345,5 @@ func (a *app) createAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	log.Printf("platform access actor=%q operation=create_account target=%q outcome=success", currentAccount(r).Username, body.Username)
-	writeJSON(w, 201, account{Username: body.Username, Role: body.Role, Features: []string{}})
+	writeJSON(w, 201, account{Username: body.Username, Role: body.Role, Features: operationalFeatures})
 }

@@ -1,4 +1,4 @@
-import { Activity, ArrowDownRight, ArrowUpRight, Camera as CameraIcon, CircleAlert, HardHat, Maximize, ShieldCheck, VideoOff, X } from 'lucide-react';
+import { Activity, ArrowDownRight, ArrowUpRight, Camera as CameraIcon, CircleAlert, HardHat, ShieldCheck, VideoOff, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { Camera, Incident, Period, SiteData } from './types';
@@ -50,18 +50,30 @@ export function Badge({ value }: { value: string }) {
   return <span className={'badge badge-' + value.toLowerCase()}><i />{value}</span>;
 }
 
-export function CameraFeed({ camera, onOpen }: { camera: Camera; onOpen?: () => void }) {
+export function CameraFeed({ camera, onOneView }: { camera: Camera; onOneView?: () => void }) {
   const stream = camera.status === 'Maintenance' ? null : camera.streamUrl;
   const [failedPoster, setFailedPoster] = useState<string>();
   const poster = camera.status === 'Online' && camera.posterUrl !== failedPoster ? camera.posterUrl : null;
-  return <article className="feed">
+  return <article className="feed" aria-label={camera.name}
+    tabIndex={onOneView ? 0 : undefined}
+    aria-description={onOneView ? 'Double-click or press Enter for One View' : undefined}
+    onDoubleClick={onOneView && (event => {
+      if (event.target instanceof Element && event.target.closest('button')) return;
+      event.preventDefault();
+      onOneView();
+    })}
+    onKeyDown={onOneView && (event => {
+      if (event.target !== event.currentTarget || event.key !== 'Enter') return;
+      event.preventDefault();
+      onOneView();
+    })}>
     <div className="feed-image">
-      {poster && !stream && <img src={poster} onError={() => setFailedPoster(poster)} alt={camera.name + ' construction site preview'} />}
+      {poster && !stream && <img src={poster} onError={() => setFailedPoster(poster)} alt={camera.name + ' camera preview'} />}
       {stream && <StreamVideo key={stream} url={stream} poster={camera.posterUrl} name={camera.name} />}
-      {!poster && !stream && <div className="feed-placeholder"><VideoOff size={23} />{camera.status === 'Online' ? 'Feed unavailable' : camera.status}</div>}
-      {onOpen && <button className="feed-button" aria-label={'Expand ' + camera.name} onClick={onOpen}><Maximize size={15} /></button>}
+      {!poster && !stream && <div className="feed-placeholder"><VideoOff size={23} />Feed unavailable</div>}
+      <span className="feed-status" data-status={camera.status} role="img" aria-label={camera.status} title={camera.status} />
     </div>
-    <div className="feed-caption"><CameraIcon size={16} /><span><strong>{camera.name}</strong><small>{camera.zone}</small></span></div>
+    <div className="feed-caption"><strong title={camera.name}>{camera.name}</strong></div>
   </article>;
 }
 
@@ -145,13 +157,13 @@ export function ComplianceChart({ history, period, onChange }: { history: SiteDa
       const y = (value: number) => chart.bottom - (value - minimum) / (100 - minimum) * (chart.bottom - chart.top);
       const x = (index: number) => chart.left + ((chart.right - chart.left) * index / Math.max(1, days.length - 1));
       context.font = '12px system-ui';
-      context.fillStyle = '#627188';
+      context.fillStyle = '#a9b5bd';
       context.textBaseline = 'middle';
       for (let index = 0; index <= 4; index++) {
         const tick = 100 - (100 - minimum) * index / 4;
         const position = y(tick);
         context.fillText(Math.round(tick) + '%', 0, position);
-        context.strokeStyle = '#e5ebf2';
+        context.strokeStyle = '#333c43';
         context.beginPath(); context.moveTo(chart.left, position); context.lineTo(chart.right, position); context.stroke();
       }
       if (!days.length) return;
@@ -162,17 +174,17 @@ export function ComplianceChart({ history, period, onChange }: { history: SiteDa
         context.fillText(dateLabel(days[day].date), Math.min(width - 22, x(day)), height - 8);
       }
       const gradient = context.createLinearGradient(0, chart.top, 0, chart.bottom);
-      gradient.addColorStop(0, '#ffe3ca'); gradient.addColorStop(1, '#fff9f3');
+      gradient.addColorStop(0, '#6bd8c154'); gradient.addColorStop(1, '#6bd8c100');
       context.beginPath();
       values.forEach((value, index) => index ? context.lineTo(x(index), y(value)) : context.moveTo(x(index), y(value)));
       context.lineTo(x(days.length - 1), chart.bottom); context.lineTo(x(0), chart.bottom); context.closePath();
       context.fillStyle = gradient; context.fill();
       context.beginPath();
       values.forEach((value, index) => index ? context.lineTo(x(index), y(value)) : context.moveTo(x(index), y(value)));
-      context.strokeStyle = '#e76a22'; context.lineWidth = 2.5; context.lineJoin = 'round'; context.stroke();
+      context.strokeStyle = '#6bd8c1'; context.lineWidth = 2.5; context.lineJoin = 'round'; context.stroke();
       if (period === 7 || values.length === 1) values.forEach((value, index) => {
         context.beginPath(); context.arc(x(index), y(value), 3.5, 0, Math.PI * 2);
-        context.fillStyle = '#fff'; context.fill(); context.stroke();
+        context.fillStyle = '#1e252a'; context.fill(); context.stroke();
       });
     }
     const observer = new ResizeObserver(draw);
@@ -196,7 +208,7 @@ export function IncidentTable({ rows, data, onAction, busy }: { rows: Incident[]
     <thead><tr><th scope="col">Incident</th><th scope="col">Camera</th><th scope="col">Detected</th><th scope="col">Severity</th><th scope="col">Status</th>{onAction && <th scope="col">Action</th>}</tr></thead>
     <tbody>{rows.map(row => <tr key={row.id}>
       <td><strong>{row.violation}</strong><small>{row.imageUrl ? <button type="button" className="evidence-link" onClick={() => { setFailed(false); setSelected(row); }}>View snapshot<span className="sr-only">{' for incident ' + row.id}</span></button> : row.id}</small></td>
-      <td>{data.cameras.find(camera => camera.id === row.cameraId)?.name ?? row.cameraId}</td>
+      <td>{data.cameras.find(camera => camera.id === row.cameraId)?.name ?? 'Camera unavailable'}</td>
       <td>{dateLabel(row.occurredAt, data.settings.timezone)} Â· {timeLabel(row.occurredAt, data.settings.timezone)}</td>
       <td><Badge value={row.severity} /></td><td><Badge value={row.status} /></td>
       {onAction && <td><button className="button small" disabled={busy} onClick={() => onAction(row)}>{row.status === 'Open' ? 'Resolve' : 'Reopen'}<span className="sr-only">{' ' + row.id}</span></button></td>}
@@ -207,7 +219,7 @@ export function IncidentTable({ rows, data, onAction, busy }: { rows: Incident[]
         {failed ? <p className="empty" role="status">Snapshot unavailable.</p> :
           <img src={selected.imageUrl} alt={selected.violation + ' incident snapshot'} onError={() => setFailed(true)} />}
         <div className="evidence-meta">
-          <span>{data.cameras.find(camera => camera.id === selected.cameraId)?.name ?? selected.cameraId}</span>
+          <span>{data.cameras.find(camera => camera.id === selected.cameraId)?.name ?? 'Camera unavailable'}</span>
           <time dateTime={selected.occurredAt}>{dateLabel(selected.occurredAt, data.settings.timezone)} Â· {timeLabel(selected.occurredAt, data.settings.timezone)}</time>
           <Badge value={selected.severity} />
         </div>

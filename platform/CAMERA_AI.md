@@ -2,11 +2,11 @@
 
 Sign in and open **Settings** from the sidebar. The **General** tab holds site, time zone and notification preferences. **Camera detection** holds the configuration shared by viewers of each camera.
 
-1. The Owner or Admin creates the account under **Settings → Accounts**. Grant a User the **Settings** feature to configure their cameras, **Live view** to see the overlay, and **Incidents** to open snapshots.
+1. The Owner or Admin creates the account under **Settings → Accounts**. Users can configure their cameras in **Settings**, see the overlay in **Live view**, and open snapshots in **Review**.
 2. The Owner selects the account under **Settings → Model permissions**, checks the approved models, and saves. Admin and User model grants start empty.
 3. For a system-provisioned feed, the Owner opens **Camera detection**, selects the camera, and saves **Camera access**. A managed User's Admin can also see that camera. Inventory-only cameras need a provisioned stream before they produce frames.
 4. Select the camera and model, check the desired tools, optionally set the sample interval, then select **Save detection**. Values from 100 to 5000 ms are supported. A blank interval uses the deployment setting for local inference or 5000 ms for online inference. Selecting **Detection off** or saving an empty tool selection stops detection. The monitoring process continues to observe the stream.
-5. Use **Detection Overlay** for the latest sampled frame and labeled boxes. Open **Incidents → View snapshot** for the grouped event JPEG. Ordinary **Live view** shows the stream.
+5. Use **Detection Overlay** for the latest sampled frame and labeled boxes. Open **Review** and select an event for the grouped JPEG. Ordinary **Live view** shows the stream.
 
 ## Models and event behavior
 
@@ -15,12 +15,29 @@ Sign in and open **Settings** from the sidebar. The **General** tab holds site, 
 | Motion | Camera stream | Local frame differencing identifies moving regions and produces Motion events. |
 | YOLOX PPE | Three-class ONNX at `/models/ppe.onnx` | Person, Hard hat, Safety vest |
 | Finalboss YOLO11m | Eight-class checkpoint exported to `/models/finalboss.onnx` with the repository's class order | Person, Hard hat, Safety vest |
+| Finalboss YOLO11m + ByteTrack | The same local Finalboss ONNX file with the bundled CPU tracker | Person tracking and the same PPE tools |
 | Object detector | Optional `models/objects.onnx`, raw YOLOv8/11 detection output with 80 COCO classes in standard order | Person, Car, Vehicle. Vehicle covers bicycles, motorcycles, cars, buses and trucks. When both vehicle tools are enabled, a car is labeled Car. |
 | Online detector | Operator-configured HTTPS endpoint | The endpoint's declared tools that the account is permitted to use |
 
 The repository's local models use ONNX Runtime. A privately trained export must match the chosen decoder, output shape and class order. For a new COCO-compatible artifact, place it in the mounted models directory, restart the backend and check the model catalog. PPE models with all three tools enabled use the existing missing-PPE tracking rule. A subset of tools produces positive detections for the selected classes. Generic events group the visible boxes into one JPEG when a class appears. A class becomes eligible for a new event after three consecutive samples without it. PPE compliance reports use the full PPE assessment.
 
 Each camera has one configuration. The supervisor groups cameras with identical model, tools and sample interval to share local inference resources. Profiles refresh every five seconds. Revoking the configuring account's model grant suspends its inference. The online adapter also checks the active profile for each request. Camera configurations and grants survive a restart.
+
+## ByteTrack
+
+Choose **Finalboss YOLO11m + ByteTrack** in **Settings → Camera detection** and enable **Person**. Non-Owner accounts need a grant for this exact profile. ByteTrack runs after the local Finalboss detector and associates person boxes between sampled frames, including lower-confidence boxes that match an existing track. When the Detection Overlay shows labels, `#123` identifies a track in the running worker. Annotated event images also include track IDs. IDs may change after a reconnect or worker restart.
+
+The worker bundles the [upstream C++ tracker](https://github.com/FoundationVision/ByteTrack/tree/d1bf0191adff59bc8fcfeaa0b33d3d1642552a99/deploy/TensorRT/cpp) under the MIT license. The [license notice](worker/third_party/bytetrack/LICENSE) is included in the worker image. Local changes make ID allocation thread-safe and let the worker log and recover from assignment failures.
+
+With Docker Desktop, Python 3 and `models/finalboss.onnx`, run from the repository root.
+
+```powershell
+docker compose -p siteguard build backend frontend worker
+docker run --rm siteguard-worker --check-evidence
+python -B platform/backend/check_camera_ai.py --track-scene
+```
+
+Expect `ByteTrack check passed` from the worker and `ByteTrack grant and stable person ID passed over simulated RTSP` from the integration check. The worker exercises lower-confidence matching and recovery after a missing frame. The integration check verifies Owner grants and a matching track across two preview samples. Use `docker compose -p siteguard logs --tail 100 backend worker` and look for `format=yolo11-bytetrack` or camera inference errors. Inspect the detection preview API response in the browser Network panel if the labels do not display.
 
 ## Configure an online provider
 

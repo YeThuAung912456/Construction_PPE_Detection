@@ -1,0 +1,54 @@
+services:
+  db:
+    extends:
+      file: enterprise/compose.yaml
+      service: db
+    networks: [enterprise]
+    restart: unless-stopped
+  api:
+    extends:
+      file: enterprise/compose.yaml
+      service: api
+    build: ./enterprise/backend
+    environment:
+      REGISTRY_MANAGEMENT_TOKEN: ${REGISTRY_MANAGEMENT_TOKEN:?Set a separate Registry management token}
+    networks: [enterprise]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/api/v1/health',timeout=2).close()"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  backend:
+    environment:
+      REGISTRY_AUTO_DISCOVERY: "true"
+      REGISTRY_MANAGEMENT_URL: http://api:8000/internal/platform
+      REGISTRY_MANAGEMENT_TOKEN: ${REGISTRY_MANAGEMENT_TOKEN:?Set a separate Registry management token}
+      PLATFORM_RTMP_ORIGIN: ${ENTERPRISE_RTMP_ORIGIN:-}
+      PLATFORM_RTSP_ORIGIN: ${PLATFORM_RTSP_ORIGIN:-}
+      PLATFORM_SRT_ORIGIN: ${PLATFORM_SRT_ORIGIN:-}
+      PLATFORM_SRT_PASSPHRASE: ${UNIT_SRT_PASSPHRASE:-}
+      UNIFIED_EXISTING_CAMERA_ID: ${UNIFIED_EXISTING_CAMERA_ID:-}
+    depends_on:
+      api:
+        condition: service_healthy
+  worker:
+    environment:
+      REGISTRY_AUTO_DISCOVERY: "true"
+      UNIFIED_EXISTING_CAMERA_ID: ${UNIFIED_EXISTING_CAMERA_ID:-}
+  mediamtx:
+    environment:
+      MTX_PATHS_SITE_SOURCE: ${UNIFIED_EXISTING_CAMERA_SOURCE:-publisher}
+  unit-gate:
+    environment:
+      REGISTRY_AUTO_DISCOVERY: "true"
+    depends_on:
+      api:
+        condition: service_healthy
+networks:
+  enterprise:
+    external: !reset null
+    name: !reset null
+volumes:
+  database:
+    name: ${ENTERPRISE_DB_VOLUME:-}

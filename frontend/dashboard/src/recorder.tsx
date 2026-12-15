@@ -3,31 +3,50 @@ import { AccountsPage } from './access';
 import { accessApi } from './api';
 import type { Account } from './api';
 import { SettingsPage } from './pages';
-import type { Camera, Model, Settings, SiteData } from './types';
+import type { Camera, Model, Settings, SiteData, UpdateNotice } from './types';
 
 type Assign = (id: string, username: string) => Promise<boolean>;
 type Configure = (id: string, model: string, tools: string[], sampleMs: number | null) => Promise<boolean>;
 
-export function RecorderSettings({ data, account, busy, configure, assign, save }: {
+const settingsSections = [
+  { id: 'general', label: 'General', roles: ['Owner', 'Admin', 'User'] },
+  { id: 'detection', label: 'Camera detection', roles: ['Owner', 'Admin', 'User'] },
+  { id: 'accounts', label: 'Accounts', roles: ['Owner', 'Admin'] },
+  { id: 'model-permissions', label: 'Model permissions', roles: ['Owner'] },
+] as const;
+type SettingsSection = typeof settingsSections[number]['id'];
+
+function allowedSections(role: Account['role']) {
+  return settingsSections.filter(section => section.roles.some(allowed => allowed === role));
+}
+
+export function settingsSectionFor(hash: string, role: Account['role']): SettingsSection {
+  const requested = hash === 'accounts' ? 'accounts' : hash.startsWith('settings/') ? hash.slice('settings/'.length) : '';
+  return allowedSections(role).find(section => section.id === requested)?.id ?? 'detection';
+}
+
+export function SettingsNav({ role, active }: { role: Account['role']; active: SettingsSection }) {
+  return <nav className="recorder-tabs" aria-label="Settings sections">
+    {allowedSections(role).map(({ id, label }) => <a key={id} className="button" href={'#settings/' + id}
+      aria-current={active === id ? 'page' : undefined}>{label}</a>)}
+  </nav>;
+}
+
+export function RecorderSettings({ data, account, active, busy, configure, assign, save, notify }: {
   data: SiteData; account: Account; busy: boolean; configure: Configure; assign: Assign; save: (settings: Settings) => void;
+  active: SettingsSection;
+  notify: (notice: UpdateNotice) => void;
 }) {
   const manager = account.role !== 'User';
-  const tabs = ['General', 'Camera detection', ...(manager ? ['Accounts'] : []), ...(account.role === 'Owner' ? ['Model permissions'] : [])];
-  const [tab, setTab] = useState(location.hash === '#accounts' && manager ? 'Accounts' : 'Camera detection');
-  const active = tabs.includes(tab) ? tab : 'Camera detection';
-  return <>
-    <nav className="recorder-tabs" aria-label="Settings sections">
-      {tabs.map(name => <button key={name} className="button" aria-current={active === name ? 'page' : undefined}
-        onClick={() => setTab(name)}>{name}</button>)}
-    </nav>
-    {active === 'General' && <SettingsPage settings={data.settings} save={save} busy={busy} links={[
-      ...(manager || account.features.includes('cameras') ? [['cameras','Camera inventory'] as const] : []),
-      ...(manager || account.features.includes('live') ? [['overlay','Detection overlay'] as const] : []),
+  return <div className="recorder-content">
+    {active === 'general' && <SettingsPage settings={data.settings} save={save} busy={busy} links={[
+      ['cameras', 'Camera inventory'],
+      ['overlay', 'Detection overlay'],
     ]} />}
-    {active === 'Camera detection' && <CameraSettings data={data} assign={account.role === 'Owner' ? assign : undefined} configure={configure} busy={busy} />}
-    {active === 'Accounts' && manager && <AccountsPage owner={account.role === 'Owner'} />}
-    {active === 'Model permissions' && account.role === 'Owner' && <Permissions models={data.models} />}
-  </>;
+    {active === 'detection' && <CameraSettings data={data} assign={account.role === 'Owner' ? assign : undefined} configure={configure} busy={busy} />}
+    {active === 'accounts' && manager && <AccountsPage owner={account.role === 'Owner'} notify={notify} />}
+    {active === 'model-permissions' && account.role === 'Owner' && <Permissions models={data.models} notify={notify} />}
+  </div>;
 }
 
 function CameraSettings({ data, configure, busy, assign }: { data: SiteData; configure: Configure; busy: boolean; assign?: Assign }) {
@@ -84,7 +103,7 @@ function DetectionForm({ camera, models, configure, busy }: { camera: Camera; mo
   </form>;
 }
 
-function Permissions({ models }: { models: Model[] }) {
+function Permissions({ models, notify }: { models: Model[]; notify: (notice: UpdateNotice) => void }) {
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [selected, setSelected] = useState('');
   const [error, setError] = useState('');
@@ -95,27 +114,27 @@ function Permissions({ models }: { models: Model[] }) {
     <div className="form">{error && <p role="alert">{error}</p>}
       {target ? <><label>Account<select value={target} onChange={e => setSelected(e.target.value)}>
         {accounts.map(a => <option key={a.username} value={a.username}>{a.username} ({a.role})</option>)}
-      </select></label><GrantForm key={target} username={target} models={models} /></> : <p>No managed accounts available.</p>}
+      </select></label><GrantForm key={target} username={target} models={models} notify={notify} /></> : <p>No managed accounts available.</p>}
     </div></section>;
 }
 
-function GrantForm({ username, models }: { username: string; models: Model[] }) {
+function GrantForm({ username, models, notify }: { username: string; models: Model[]; notify: (notice: UpdateNotice) => void }) {
   const [ids, setIds] = useState<string[]>();
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState('');
-  useEffect(() => { accessApi.grants(username).then(setIds).catch(e => setMessage(e.message)); }, [username]);
+  const [loadError, setLoadError] = useState('');
+  useEffect(() => { accessApi.grants(username).then(setIds).catch(e => setLoadError(e.message)); }, [username]);
   return <form className="form" onSubmit={async e => {
     e.preventDefault();
     if (!ids) return;
     setBusy(true);
-    try {await accessApi.saveGrants(username,ids); setMessage('Model permissions saved.');}
-    catch (e) {setMessage(e instanceof Error ? e.message : 'Could not save model permissions.');}
+    try {await accessApi.saveGrants(username,ids); notify({ message: 'Model permissions saved.' });}
+    catch (e) {notify({ error: true, message: e instanceof Error ? e.message : 'Could not save model permissions.' });}
     finally {setBusy(false);}
   }}>
     <fieldset disabled={!ids || busy}><legend>Allowed models</legend>{models.map(m => <label className="check" key={m.id}>
       <input type="checkbox" checked={ids?.includes(m.id) ?? false} onChange={e => setIds(e.target.checked ? [...ids!,m.id] : ids!.filter(id => id !== m.id))} />{m.name}
     </label>)}</fieldset>
     <button className="button primary" disabled={!ids || busy}>Save permissions</button>
-    {message && <p role="status">{message}</p>}
+    {loadError && <p role="alert">{loadError}</p>}
   </form>;
 }

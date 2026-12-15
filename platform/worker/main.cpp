@@ -27,6 +27,7 @@
 #include <thread>
 #include <vector>
 #include "incident.grpc.pb.h"
+#include "BYTETracker.h"
 
 using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
@@ -47,20 +48,43 @@ int64_t timestamp() {
 struct Detection {
     cv::Rect box;
     int category;
+    float confidence = 1;
+    uint32_t trackID = 0;
 };
+
+void trackPeople(BYTETracker& tracker, std::vector<Detection>& detections, cv::Size frameSize) {
+    std::vector<Object> people;
+    for (const auto& detection : detections) {
+        if (detection.category != 0) continue;
+        people.push_back({cv::Rect2f(detection.box), 0, detection.confidence});
+        if (people.size() == 200) break;
+    }
+    std::erase_if(detections, [](const Detection& detection) { return detection.category == 0; });
+    const cv::Rect frame({0, 0}, frameSize);
+    for (const auto& track : tracker.update(people)) {
+        const auto& rect = track.tlwh;
+        const auto box = cv::Rect(cvRound(rect[0]), cvRound(rect[1]), cvRound(rect[2]), cvRound(rect[3])) & frame;
+        if (!box.empty()) detections.push_back({box, 0, track.score, static_cast<uint32_t>(track.track_id)});
+    }
+}
+
+std::string trackedLabel(const std::string& label, uint32_t id) {
+    return id ? label + " #" + std::to_string(id) : label;
+}
 
 class Detector {
     Ort::Env env_{ORT_LOGGING_LEVEL_WARNING, "siteguard"};
     Ort::Session session_{nullptr};
     std::string input_, output_;
     Ort::MemoryInfo memory_ = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
-    bool yolo11_, decoded_, coco_;
+    bool yolo11_, decoded_, coco_, byteTracking_;
     int height_{640}, width_{640};
     std::vector<std::array<int, 3>> grid_;
 
 public:
     Detector(const std::string& filename, const std::string& format, bool decoded)
-        : yolo11_(format == "yolo11" || format == "coco"), decoded_(decoded), coco_(format == "coco") {
+        : yolo11_(format == "yolo11" || format == "yolo11-bytetrack" || format == "coco"),
+          decoded_(decoded), coco_(format == "coco"), byteTracking_(format == "yolo11-bytetrack") {
         if (format == "monitor" || format == "motion" || format == "online") return;
         if (!yolo11_ && format != "yolox") throw std::runtime_error("MODEL_FORMAT must be yolo11 or yolox");
         Ort::SessionOptions options;
@@ -146,7 +170,8 @@ public:
                 else if (best != 0) continue;
             } else if (yolo11_) category = finalbossCategories[best];
             const float confidence = (yolo11_ ? 1.0f : at(4)) * at(firstClass + best);
-            if (!std::isfinite(confidence) || confidence < 0.35f) continue;
+            const float threshold = byteTracking_ && category == 0 ? 0.1f : 0.35f;
+            if (!std::isfinite(confidence) || confidence < threshold) continue;
             float x = at(0), y = at(1), w = at(2), h = at(3);
             if (!yolo11_ && !decoded_) {
                 auto [gx, gy, stride] = grid_[i];
@@ -166,8 +191,9 @@ public:
         std::vector<Detection> selected;
         for (int category = 0; category < static_cast<int>(boxes.size()); ++category) {
             std::vector<int> keep;
-            cv::dnn::NMSBoxes(boxes[category], scores[category], 0.35f, 0.45f, keep);
-            for (int index : keep) selected.push_back({boxes[category][index], category});
+            const float threshold = byteTracking_ && category == 0 ? 0.1f : 0.35f;
+            cv::dnn::NMSBoxes(boxes[category], scores[category], threshold, 0.45f, keep);
+            for (int index : keep) selected.push_back({boxes[category][index], category, scores[category][index]});
         }
         return selected;
     }
@@ -251,6 +277,7 @@ struct Track {
     std::array<int, 2> missing{};
     std::array<bool, 2> reported{};
     bool matched = false;
+    uint32_t trackID = 0;
 };
 
 double overlap(const cv::Rect& a, const cv::Rect& b) {
@@ -288,6 +315,7 @@ void drawEvidenceBox(cv::Mat& image, const cv::Rect& box, const char* label, con
 struct PersonEvidence {
     cv::Rect box;
     std::array<const Detection*, 2> ppe;
+    uint32_t trackID = 0;
 };
 
 struct FrameEvidence {
@@ -305,13 +333,13 @@ struct FrameEvidence {
 std::vector<unsigned char> encodeEvidence(const cv::Mat& frame, const FrameEvidence& evidence) {
     cv::Mat image = frame.clone();
     const cv::Scalar teal(109, 105, 0), red(65, 44, 173);
-    for (const auto& [person, ppe] : evidence.people) {
+    for (const auto& [person, ppe, trackID] : evidence.people) {
         if (ppe[1]) drawEvidenceBox(image, ppe[1]->box, "Safety vest", teal);
         if (ppe[0]) drawEvidenceBox(image, ppe[0]->box, "Hard hat", teal);
         const bool compliant = ppe[0] && ppe[1];
         const char* label = compliant ? "PPE compliant" : ppe[0] ? "Missing safety vest" :
             ppe[1] ? "Missing hard hat" : "Missing hard hat and vest";
-        drawEvidenceBox(image, person, label, compliant ? teal : red);
+        drawEvidenceBox(image, person, trackedLabel(label, trackID).c_str(), compliant ? teal : red);
     }
     std::vector<unsigned char> jpeg;
     if (!cv::imencode(".jpg", image, jpeg, {cv::IMWRITE_JPEG_QUALITY, 88}))
@@ -388,7 +416,7 @@ public:
             if (cv::imencode(".jpg", image, preview, {cv::IMWRITE_JPEG_QUALITY, 65}) && preview.size() <= 512 * 1024) {
                 frame.set_preview_jpeg(preview.data(), preview.size());
                 *frame.mutable_objects() = objects.boxes();
-                for (const auto& [person, ppe] : evidence.people) {
+                for (const auto& [person, ppe, trackID] : evidence.people) {
                     if (frame.people_size() == 200) break;
                     const auto bounds = person & cv::Rect(0, 0, image.cols, image.rows);
                     if (bounds.empty()) continue;
@@ -399,6 +427,7 @@ public:
                     box->set_height(bounds.height);
                     box->set_hard_hat(ppe[0] != nullptr);
                     box->set_safety_vest(ppe[1] != nullptr);
+                    box->set_track_id(trackID);
                 }
             } else {
                 std::osyncstream(std::cerr) << "worker " << camera_ << ": detection preview JPEG unavailable\n";
@@ -425,6 +454,10 @@ FrameEvidence assessFrame(const std::vector<Detection>& detections, std::vector<
         Track* best = nullptr;
         double score = 0.25;
         for (auto& track : tracks) {
+            if (detection.trackID) {
+                if (track.trackID == detection.trackID) { best = &track; break; }
+                continue;
+            }
             const double iou = overlap(track.box, detection.box);
             if (!track.matched && iou > score) { best = &track; score = iou; }
         }
@@ -432,10 +465,11 @@ FrameEvidence assessFrame(const std::vector<Detection>& detections, std::vector<
         best->box = detection.box;
         best->seen = now;
         best->matched = true;
+        best->trackID = detection.trackID;
         const std::array<const Detection*, 2> ppe{
             findPPE(detections, detection.box, 1), findPPE(detections, detection.box, 2),
         };
-        evidence.people.push_back({detection.box, ppe});
+        evidence.people.push_back({detection.box, ppe, detection.trackID});
         for (int item = 0; item < 2; ++item) {
             if (ppe[item]) {
                 best->missing[item] = 0;
@@ -512,6 +546,7 @@ events::DetectorObjects selectObjects(const std::vector<Detection>& detections, 
         if (label == "Car" && tools.find(",Car,") == std::string::npos) label = "Vehicle";
         if (tools.find("," + label + ",") == std::string::npos) continue;
         auto* box = result.add_boxes();
+        box->set_track_id(detection.trackID);
         box->set_label(label);
         box->set_x(detection.box.x); box->set_y(detection.box.y);
         box->set_width(detection.box.width); box->set_height(detection.box.height);
@@ -534,6 +569,29 @@ void checkTools() {
     std::cout << "Motion, Car and Vehicle tool checks passed\n";
 }
 
+void checkByteTrack() {
+    BYTETracker tracker(10, 90);
+    std::vector<Detection> detections{{{20, 20, 50, 100}, 0, .9f}, {{25, 22, 20, 15}, 1}};
+    trackPeople(tracker, detections, {320, 240});
+    if (detections.size() != 2 || detections[0].category != 1 || !detections[1].trackID)
+        throw std::runtime_error("ByteTrack check: expected person ID and original helmet");
+    const auto id = detections[1].trackID;
+    detections = {{{22, 20, 50, 100}, 0, .2f}, {{220, 20, 50, 100}, 0, .2f}};
+    trackPeople(tracker, detections, {320, 240});
+    if (detections.size() != 1 || detections[0].trackID != id)
+        throw std::runtime_error("ByteTrack check: low-confidence association did not preserve the person ID");
+    detections.clear();
+    trackPeople(tracker, detections, {320, 240});
+    if (!detections.empty()) throw std::runtime_error("ByteTrack check: lost person should not be displayed");
+    detections = {{{24, 20, 50, 100}, 0, .9f}};
+    trackPeople(tracker, detections, {320, 240});
+    if (detections.size() != 1 || detections[0].trackID != id)
+        throw std::runtime_error("ByteTrack check: person was not recovered after a missing frame");
+    if (selectObjects(detections, ",Person,").boxes(0).track_id() != id)
+        throw std::runtime_error("ByteTrack check: overlay lost the person ID");
+    std::cout << "ByteTrack check passed: low-confidence association and track recovery\n";
+}
+
 void process(Detector& detector, std::mutex& inference, Reporter& reporter,
              const std::string& stream, std::chrono::milliseconds interval, int maxRate) {
     Pipeline pipeline;
@@ -541,7 +599,14 @@ void process(Detector& detector, std::mutex& inference, Reporter& reporter,
     std::vector<Track> tracks;
     const auto format = setting("MODEL_FORMAT","yolox");
     const auto tools = "," + setting("DETECTION_TOOLS","Person,Hard hat,Safety vest") + ",";
-    const bool ppe = (format == "yolox" || format == "yolo11") && tools.find(",Person,") != std::string::npos
+    const bool personEnabled = tools.find(",Person,") != std::string::npos;
+    const bool byteTracking = format == "yolo11-bytetrack";
+    std::unique_ptr<BYTETracker> tracker;
+    if (byteTracking && personEnabled) {
+        const int sampleRate = static_cast<int>((999 + interval.count()) / interval.count());
+        tracker = std::make_unique<BYTETracker>(sampleRate, 90);
+    }
+    const bool ppe = (format == "yolox" || format == "yolo11" || byteTracking) && personEnabled
         && tools.find(",Hard hat,") != std::string::npos && tools.find(",Safety vest,") != std::string::npos;
     cv::Mat previous;
     std::map<std::string, int> missingSamples;
@@ -561,6 +626,7 @@ void process(Detector& detector, std::mutex& inference, Reporter& reporter,
             if (stopping) return;
             detections = detector.detect(frame);
         }
+        if (tracker) trackPeople(*tracker, detections, frame.size());
         FrameEvidence evidence;
         if (ppe) evidence = assessFrame(detections, tracks, now, interval);
         else {
@@ -578,7 +644,8 @@ void process(Detector& detector, std::mutex& inference, Reporter& reporter,
             if (!appeared.empty()) {
                 cv::Mat annotated = frame.clone();
                 for (const auto& box : objects.boxes()) {
-                    drawEvidenceBox(annotated, cv::Rect(box.x(),box.y(),box.width(),box.height()), box.label().c_str(), {109,105,0});
+                    drawEvidenceBox(annotated, cv::Rect(box.x(),box.y(),box.width(),box.height()),
+                                    trackedLabel(box.label(), box.track_id()).c_str(), {109,105,0});
                 }
                 std::vector<unsigned char> jpeg;
                 std::sort(appeared.begin(), appeared.end());
@@ -607,13 +674,13 @@ std::vector<CameraInput> cameraInputs() {
     const auto units = setting("WORKER_UNIT_IDS", "");
     if (units.empty())
         return {{setting("CAMERA_ID", "CAM-01"), setting("STREAM_URL", "rtsp://mediamtx:8554/site")}};
-    static const std::regex unitID("CCTV-[0-9]{6}");
+    static const std::regex unitID("(CCTV-[0-9]{6}|CH-[0-9a-f]{32})");
     std::vector<CameraInput> cameras;
     std::istringstream list(units);
     for (std::string id; std::getline(list, id, ',');) {
         if (!std::regex_match(id, unitID) || cameras.size() == 16 ||
             std::any_of(cameras.begin(), cameras.end(), [&](const auto& camera) { return camera.id == id; }))
-            throw std::runtime_error("WORKER_UNIT_IDS must contain up to 16 distinct CCTV-000000 IDs");
+            throw std::runtime_error("WORKER_UNIT_IDS must contain up to 16 distinct legacy Unit IDs or Registry stream IDs");
         cameras.push_back({id, "rtsp://mediamtx:8554/approved_" + id});
     }
     if (units.back() == ',') throw std::runtime_error("WORKER_UNIT_IDS ends with an empty ID");
@@ -648,6 +715,7 @@ int main(int argc, char** argv) {
         if (argc == 2 && std::string(argv[1]) == "--check-evidence") {
             checkEvidence();
             checkTools();
+            checkByteTrack();
             return EXIT_SUCCESS;
         }
         const auto cameras = cameraInputs();

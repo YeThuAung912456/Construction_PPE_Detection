@@ -19,7 +19,7 @@ RUN mkdir -p /opt/ort/include /opt/ort/lib \
       && ln -s libonnxruntime.so /opt/ort/lib/libonnxruntime.so.1 && rm /tmp/ort.nupkg; \
     fi
 ENV ORT_ROOT=/opt/ort
-RUN apt-get update && apt-get install -y --no-install-recommends make && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends make libeigen3-dev && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY proto/ ./proto/
 COPY worker/ ./worker/
@@ -33,6 +33,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 COPY --from=build /opt/ort/lib/ /opt/ort/lib/
 COPY --from=build /src/build/siteguard-worker /usr/local/bin/
 COPY worker/supervise.py /usr/local/bin/siteguard-supervise.py
+COPY worker/third_party/bytetrack/LICENSE /usr/share/doc/siteguard-worker/ByteTrack-LICENSE
 ENV LD_LIBRARY_PATH=/opt/ort/lib
 ENV GSETTINGS_BACKEND=memory
 USER 10002:10002

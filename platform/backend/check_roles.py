@@ -49,20 +49,18 @@ def main():
     assert admin("POST", "/api/v1/login", 200, {
         "username": "admin", "password": os.getenv("SITEGUARD_ROLE_TEST_PASSWORD") or getpass("Platform Owner password: "),
     })["role"] == "Owner"
-    assert admin("POST", "/api/v1/accounts", 201, credentials)["features"] == []
+    assert admin("POST", "/api/v1/accounts", 201, credentials)["features"] == ["live", "overview", "cameras", "incidents", "reports", "models", "settings"]
     admin("POST", "/api/v1/accounts", 409, credentials)
     assert user("POST", "/api/v1/login", 200, credentials)["role"] == "User"
     assert user("GET", "/api/v1/session", 200)["role"] == "User"
     blank = user("GET", "/api/v1/dashboard", 200)
-    assert all(blank[key] == [] for key in ("cameras", "incidents", "models", "history"))
+    assert all(blank[key] == [] for key in ("cameras", "incidents", "models"))
+    assert len(blank["history"]) == 30
     user("GET", "/live/site/index.m3u8", 403)
-    user("GET", "/api/v1/incidents/missing/image", 403)
-    user("PUT", "/api/v1/settings", 403, {})
-    grant_path = "/api/v1/accounts/" + credentials["username"] + "/features"
-    user("PUT", grant_path, 403, {"features": ["cameras"]})
-    admin("PUT", grant_path, 400, {"features": ["unknown"]})
-    admin("PUT", grant_path, 204, {"features": ["cameras"]})
-    assert user("GET", "/api/v1/session", 200)["features"] == ["cameras"]
+    user("GET", "/api/v1/incidents/missing/image", 404)
+    user("PUT", "/api/v1/settings", 400, {})
+    retired = "/api/v1/accounts/" + credentials["username"] + "/features"
+    admin("PUT", retired, 404, {"features": []})
     user("GET", "/api/v1/accounts", 403)
     denied = {"username": credentials["username"] + "-denied", "password": credentials["password"]}
     user("POST", "/api/v1/accounts", 403, denied)
@@ -74,10 +72,18 @@ def main():
     user("POST", "/api/v1/cameras", 403, dict(body, modelId=selected))
     camera = user("POST", "/api/v1/cameras", 200, body)
     path = "/api/v1/cameras/" + camera["id"]
+    assert (camera["customer"], camera["group"]) == ("Testing", "")
+    saved = user("PATCH", path, 200, {"name": "CAM-01", "customer": "Example Company", "group": "Main Gate"})
+    assert (saved["id"], saved["name"], saved["customer"], saved["group"]) == (
+        camera["id"], "CAM-01", "Example Company", "Main Gate")
+    user("PATCH", path, 400, {"customer": " "})
+    assert user("PATCH", path, 200, {"customer": "Other Company"})["group"] == ""
+    assert user("PATCH", path, 200, {"group": "Main Hall"})["group"] == "Main Hall"
     user("PATCH", path, 403, {"modelId": selected})
     user("PATCH", path, 403, {"modelId": None})
     dashboard = user("GET", "/api/v1/dashboard", 200)
     assert next(row for row in dashboard["cameras"] if row["id"] == camera["id"])["modelId"] is None
+    assert next(row for row in dashboard["cameras"] if row["id"] == camera["id"])["group"] == "Main Hall"
     assert admin("PATCH", path, 200, {"modelId": selected})["modelId"] == selected
     admin_credentials = {"username": "scope-admin-" + token_hex(6), "password": token_hex(16)}
     managed_credentials = {"username": "scope-user-" + token_hex(6), "password": token_hex(16)}
@@ -86,17 +92,19 @@ def main():
     scoped_admin("POST", "/api/v1/accounts", 403, {**managed_credentials, "role": "Admin"})
     scoped_admin("POST", "/api/v1/accounts", 201, managed_credentials)
     assert [a["username"] for a in scoped_admin("GET", "/api/v1/accounts", 200)] == [managed_credentials["username"]]
-    scoped_admin("PUT", grant_path, 404, {"features": ["cameras"]})
-    scoped_admin("PUT", f"/api/v1/accounts/{managed_credentials['username']}/features", 204,
-                 {"features": ["cameras", "live", "incidents", "reports"]})
     managed_user("POST", "/api/v1/login", 200, managed_credentials)
-    managed_camera = managed_user("POST", "/api/v1/cameras", 200, body)
+    managed_camera = managed_user("POST", "/api/v1/cameras", 200, {
+        "name": "CCTV-000001", "customer": "Example Company", "group": "Main Hall",
+    })
+    assert managed_camera["group"] == "Main Hall"
+    assert managed_camera["unitId"] is None
     managed_path = "/api/v1/cameras/" + managed_camera["id"]
     assert {c["id"] for c in managed_user("GET", "/api/v1/dashboard", 200)["cameras"]} == {managed_camera["id"]}
     assert {c["id"] for c in scoped_admin("GET", "/api/v1/dashboard", 200)["cameras"]} == {managed_camera["id"]}
     assert {camera["id"], managed_camera["id"]} <= {c["id"] for c in admin("GET", "/api/v1/dashboard", 200)["cameras"]}
     assert {c["id"] for c in user("GET", "/api/v1/dashboard", 200)["cameras"]} == {camera["id"]}
     managed_user("PATCH", path, 404, {"status": "Maintenance"})
+    managed_user("PATCH", path, 404, {"customer": "Example Company", "group": "Main Gate"})
     scoped_admin("PATCH", path, 404, {"status": "Maintenance"})
     scoped_admin("PATCH", managed_path, 200, {"status": "Maintenance"})
     managed_user("GET", "/live/site/index.m3u8", 403)
@@ -124,13 +132,11 @@ def main():
     preferences = admin("GET", "/api/v1/dashboard", 200)["settings"]
     changed = {**preferences, "siteName": "Settings verification", "emailAlerts": not preferences["emailAlerts"]}
     try:
-        assert admin("PUT", "/api/v1/settings", 200, changed) == changed
+        assert user("PUT", "/api/v1/settings", 200, changed) == changed
         assert admin("GET", "/api/v1/dashboard", 200)["settings"] == changed
     finally:
         admin("PUT", "/api/v1/settings", 200, preferences)
-    admin("PUT", grant_path, 204, {"features": []})
-    user("PATCH", path, 403, {"status": "Maintenance"})
-    assert user("GET", "/api/v1/session", 200)["features"] == []
+    user("PATCH", path, 200, {"status": "Maintenance"})
     user("PUT", "/api/v1/active-model", 403, {"modelId": options.alternate_model or selected})
     assert selected == next(m["id"] for m in admin("GET", "/api/v1/dashboard", 200)["models"] if m["status"] == "Production")
     admin("PUT", "/api/v1/active-model", 400, {"modelId": "unknown"})

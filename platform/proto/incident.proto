@@ -35,9 +35,10 @@ message PersonBox {
   uint32 height = 4;
   bool hard_hat = 5;
   bool safety_vest = 6;
+  uint32 track_id = 7;
 }
 
 message DetectorImage { string camera_id = 1; bytes jpeg = 2; }
-message ObjectBox { string label = 1; uint32 x = 2; uint32 y = 3; uint32 width = 4; uint32 height = 5; }
+message ObjectBox { string label = 1; uint32 x = 2; uint32 y = 3; uint32 width = 4; uint32 height = 5; uint32 track_id = 6; }
 message DetectorObjects { repeated ObjectBox boxes = 1; }
 message Receipt {}

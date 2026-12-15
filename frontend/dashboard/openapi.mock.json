@@ -46,11 +46,28 @@
                       "string",
                       "null"
                     ]
+                  },
+                  "customer": {
+                    "type": "string"
+                  },
+                  "group": {
+                    "type": "string"
                   }
                 },
                 "required": [
-                  "name",
-                  "zone"
+                  "name"
+                ],
+                "anyOf": [
+                  {
+                    "required": [
+                      "customer"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "zone"
+                    ]
+                  }
                 ]
               }
             }
@@ -102,6 +119,15 @@
                       "string",
                       "null"
                     ]
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "customer": {
+                    "type": "string"
+                  },
+                  "group": {
+                    "type": "string"
                   }
                 },
                 "required": []
@@ -230,9 +256,20 @@
       "Camera": {
         "type": "object",
         "properties": {
-          "assignedTo": { "type": "string", "nullable": true },
-          "sampleMs": { "type": "integer", "nullable": true },
-          "tools": { "type": "array", "items": { "type": "string" } },
+          "assignedTo": {
+            "type": "string",
+            "nullable": true
+          },
+          "sampleMs": {
+            "type": "integer",
+            "nullable": true
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "id": {
             "type": "string"
           },
@@ -257,7 +294,10 @@
             ]
           },
           "lastSeenAt": {
-            "type": ["string", "null"],
+            "type": [
+              "string",
+              "null"
+            ],
             "format": "date-time"
           },
           "streamUrl": {
@@ -271,6 +311,18 @@
               "string",
               "null"
             ]
+          },
+          "customer": {
+            "type": "string"
+          },
+          "group": {
+            "type": "string"
+          },
+          "unitId": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -279,7 +331,10 @@
           "zone",
           "status",
           "posterUrl",
-          "modelId"
+          "modelId",
+          "customer",
+          "group",
+          "unitId"
         ]
       },
       "Incident": {
